@@ -33,6 +33,9 @@ systemctl restart "${services[@]}"
 sleep 3
 systemctl is-active --quiet "${services[@]}"
 sudo -u washoi /bin/bash -c 'printf "%s\n" "$1" > "$2/game.sha"; rm "$2/pending.sha"' -- "$sha" "$STATE"
+# us.washoi.net/release.json names the pair this region's lobby runs; the itch
+# surface on EU pushes once every region serves the same pair.
+sudo -u washoi /bin/bash -c 'printf "{\"pair\":\"%s\"}\n" "$1" > "$2/.release.json.tmp"; mv "$2/.release.json.tmp" "$2/release.json"' -- "$sha" "$ROOT/releases/game"
 echo "activated $sha"
 # Each build stage is ~0.6 GB. Keep the activated stage and the newest earlier
 # complete stage (it has revisions.json) for rollback; remove the rest.

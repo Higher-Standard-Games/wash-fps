@@ -10,7 +10,7 @@
 #
 # Usage:
 #   deploy.sh [--force] [SURFACE...]
-# Surfaces: site engine-docs fps-docs game studio client  (default: all)
+# Surfaces: site engine-docs fps-docs game studio client itch  (default: all)
 #
 #   studio      higherstandardgames/dist -> releases/studio (higherstandardgames.com)
 #   site        washoi-net/dist            -> releases/site     (washoi.net)
@@ -19,6 +19,8 @@
 #   game        shag/dist (VITE_LOBBY_URL) -> releases/game     (eu.washoi.net)
 #   client      newest published wash-fps-rust release -> releases/site/client
 #               (washoi.net/client/), read with env/client-release.token
+#   itch        shag dist-itch -> higherstandardgames/washoi:html5 (itch.io),
+#               once every region runs the pair; butler key in env/itch-butler.key
 #
 # Idempotent: a surface rebuilds only when its commit changed (or --force).
 # Never runs `git clean` (the ignored public/data symlink must survive, §12).
@@ -72,7 +74,7 @@ TARGETS=()
 for a in "$@"; do
   case "$a" in
     --force) FORCE=1 ;;
-    site|engine-docs|fps-docs|game|studio|client|all) TARGETS+=("$a") ;;
+    site|engine-docs|fps-docs|game|studio|client|itch|all) TARGETS+=("$a") ;;
     *) die "unknown argument: $a" ;;
   esac
 done
@@ -247,6 +249,26 @@ deploy_client() {
     "$STATE/client.tag" || log "client: release not published; the previous one stays"
 }
 
+# The public itch.io build, from the pinned pair, once every region's lobby
+# runs it (each activation writes its region's release.json). Read from the
+# game checkout like the client script, so a change to it ships with the game.
+# A run that finds a region still on the old pair pushes nothing and the next
+# timer run tries again. A failed build or push never fails the deploy:
+# activation runs after a successful deploy only.
+deploy_itch() {
+  prepare_shag
+  local script="$REPOS/shag/src/games/fps/scripts/deployment/itch-release.sh"
+  if [[ ! -f "$script" ]]; then
+    log "itch: no itch-release.sh in the game checkout; skipped"
+    return
+  fi
+  # shellcheck source=itch-release.sh
+  source "$script"
+  washoi_itch_publish "$REPOS/shag" "$ROOT/env/itch-butler.key" "$ROOT/bin/butler" "$STATE" \
+    "$(washoi_pair_id)" https://eu.washoi.net https://us.washoi.net \
+    || log "itch: not pushed; itch.io keeps the build it has"
+}
+
 # ---- run -------------------------------------------------------------------
 log "deploy start: targets=${TARGETS[*]} force=$FORCE"
 
@@ -258,6 +280,7 @@ want engine-docs && deploy_engine_docs
 want fps-docs    && deploy_fps_docs
 want game        && deploy_game
 want studio      && deploy_studio
+want itch        && deploy_itch
 
 if [[ $DEPLOYED -eq 1 ]]; then
   log "deploy done — published content updated (Caddy serves from disk; no reload needed)"

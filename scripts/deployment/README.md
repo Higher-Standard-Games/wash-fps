@@ -36,6 +36,7 @@ the production game metadata and fetch process are already independent of it.
 | `run-server.sh` | `/srv/washoi/run-server.sh` |
 | `deploy-eu.sh` or `deploy-us.sh` | `/srv/washoi/deploy.sh` |
 | `client-release.sh` | read from the game checkout on EU (`/srv/washoi/client-release.sh` only as a fallback) |
+| `itch-release.sh` | read from the game checkout on EU |
 | `validate-us.sh` | `/srv/washoi/validate.sh` on US |
 | `activate-us.sh` | `/usr/local/sbin/washoi-activate` on US |
 | `activate-eu.sh` | `/usr/local/sbin/washoi-activate` on EU |
@@ -125,6 +126,52 @@ checkout has none. `deploy-eu.sh` itself is still installed as
 `/srv/washoi/deploy.sh`, so this change needs that copy updated once.
 
 `tests/client-release.test.sh` runs the script against a fake API on disk.
+
+## itch.io build
+
+EU's `itch` surface pushes the public itch.io build
+(`higherstandardgames/washoi:html5`) for each new engine/game pair. That one
+build plays on every region, so it goes out only when every region's lobby
+runs the pair. Each activation writes its region's `release.json`
+(`https://eu.washoi.net/release.json`, `https://us.washoi.net/release.json`),
+`{"pair":"<pair id>"}`, after the restarted lobby is active. A deploy publishes
+the static client with `--delete`, which removes the old `release.json`, so
+between a deploy and its activation the region names no pair.
+
+Each deploy run, the surface:
+
+1. builds `npm run build:itch` (`dist-itch/`) once per pair, and keeps it;
+2. reads every region's `release.json`, and when one names another pair,
+   logs `itch: waiting for <region>` and stops, to try again on the next timer
+   run;
+3. pushes with `npm run itch:push -- --production --skip-build`, which labels
+   the build with the release version, and records the pair.
+
+The pair last pushed is in `.deploy-state/itch.sha`, and the pair `dist-itch`
+was built from in `.deploy-state/itch-built.sha`. The push follows the last
+activation by up to one timer interval. A failed build or push is logged and
+never fails the deploy; the next run tries again. The staging page
+(`washoi-staging`) is not pushed from here: push it by hand with
+`npm run itch:push -- --staging`.
+
+The surface needs, on EU only:
+
+- butler at `/srv/washoi/bin/butler` (owner `washoi`, executable), from
+  <https://itch.io/docs/butler/>;
+- an itch.io API key for `higherstandardgames`, from the account's API keys
+  page, in `/srv/washoi/env/itch-butler.key` (owner `washoi`, mode `0600`).
+  butler reads it as `BUTLER_API_KEY`; nothing is logged in on the host.
+
+Without either, the surface is skipped and everything else deploys as before.
+`deploy_itch` sources `itch-release.sh` from the pinned game checkout, so a
+change to the script ships when it is merged. Adding the surface itself needs
+the installed `/srv/washoi/deploy.sh` (EU), and the activation scripts on both
+hosts, updated once from this directory. Until a region's next activation
+writes its `release.json`, the surface waits for that region.
+
+`tests/itch-release.test.sh` runs the script with a fake npm and butler, and
+regions on disk; `tests/activation.test.sh` checks each region's
+`release.json`.
 
 ## Selecting a release
 

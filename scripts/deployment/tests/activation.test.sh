@@ -45,8 +45,11 @@ bash "$scripts/activate-us.sh"
 [[ ! -e "$WASHOI_ROOT/.deploy-state/pending.sha" && ! -e "$WASHOI_ROOT/.maintenance" ]]
 [[ $(cat "$WASHOI_ROOT/.deploy-state/game.sha") == "$sha" ]]
 [[ $(cat "$WASHOI_ROOT/releases/game/data/demos/existing.demo") == keep ]]
+[[ $(cat "$WASHOI_ROOT/releases/game/release.json") == "{\"pair\":\"$sha\"}" ]]
+rm "$WASHOI_ROOT/releases/game/release.json"
 bash "$scripts/activate-eu.sh"
 [[ $(cat "$WASHOI_ROOT/.deploy-state/backend.sha") == "$sha" ]]
+[[ $(cat "$WASHOI_ROOT/releases/game/release.json") == "{\"pair\":\"$sha\"}" ]]
 [[ $(grep -c '^restart ' "$WASHOI_ROOT/systemctl.log") == 2 ]]
 bash "$scripts/activate-eu.sh"
 [[ $(grep -c '^restart ' "$WASHOI_ROOT/systemctl.log") == 2 ]]
@@ -67,4 +70,4 @@ if WASHOI_BOTS_DISABLED=1 bash "$scripts/activate-us.sh" 2>/dev/null; then echo 
 [[ $(cat "$WASHOI_ROOT/repos/shag/dist-server/lobby-server.mjs") == server ]]
 [[ $(cat "$WASHOI_ROOT/releases/game/index.html") == client ]]
 [[ $(cat "$WASHOI_ROOT/.deploy-state/pending.sha") == "$sha2" ]]
-echo 'PASS: occupied activation, US stage pruning, backend restarts (with and without washoi-bots), a stage without its runner refused before publishing, idempotence, maintenance cleanup and existing demo preservation'
+echo 'PASS: occupied activation, US stage pruning, backend restarts (with and without washoi-bots), a stage without its runner refused before publishing, idempotence, maintenance cleanup, existing demo preservation and the release.json of each region'
