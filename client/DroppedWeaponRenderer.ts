@@ -1,24 +1,22 @@
 /**
- * DroppedWeaponRenderer — entity-driven lifecycle, the server's own throw.
+ * DroppedWeaponRenderer — dropped weapons drawn where the server has them.
  *
  * Architecture:
  *   Lifecycle : Server-authoritative via entity snapshots (spawn/despawn)
- *   Motion    : The shared item throw (shared/items/ItemThrow), replayed from
- *               the drop's start over the same collision world the server
- *               steps it through, so it lands where the server puts it
+ *   Motion    : The server throws each drop as a Havok body and replicates its
+ *               position and rotation; drawn here between snapshots on the
+ *               server's tick clock, so a paused demo holds still
  *   Materials : Cloned from AssetPreloader cache or fresh ModelLoader load
  *
  * Flow:
- *   1. weapon_drop event → stash the throw's start and velocity
- *   2. syncServerEntities() sees new item_ entity → spawn model, start the throw
- *   3. The throw steps at the server's rate until it settles; the model spins
- *      while airborne and comes to rest on its side
- *   4. A weapon seen without its drop event (joined late) eases to the
- *      server's position
- *   5. Entity gone from snapshot → dispose visual
+ *   1. syncServerEntities() sees new item_ entity → spawn model at its pose
+ *   2. Each snapshot adds a pose sample; each frame draws the pose at the
+ *      render tick, a snapshot interval behind the newest
+ *   3. A recording from before rotations were sent lies on its side
+ *   4. Entity gone from snapshot → dispose visual
  */
 
-import { Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import type { Observer } from "@babylonjs/core/Misc/observable";
 import type { Scene } from "@babylonjs/core/scene";
@@ -30,8 +28,6 @@ import { BspManager } from "../../../engine/loader/bsp/BspManager";
 import { ModelInstanceCache } from "../../../engine/loader/model/ModelInstanceCache";
 import type { ModelLoadResult } from "../../../engine/loader/model/ModelLoader";
 import { bindLoaderLeftovers, disposeModelResources } from "../../../engine/loader/model/ModelSourceCache";
-import { getCollisionManager } from "../../../engine/physics/CollisionManager";
-import { SweepBackendAdapter } from "../../../engine/physics/SweepBackendAdapter";
 import {
   attachWorldBarrels,
   loadBarrelSource,
@@ -39,12 +35,11 @@ import {
 } from "../../../engine/weapon/WeaponBarrels";
 import { dropDistantWeaponDetail } from "../../../engine/weapon/WeaponDetail";
 import { describeModelRender } from "../../../engine/world/ModelRenderAudit";
-import type { CollisionWorld } from "../../../shared/collision/CollisionWorld";
-import { SharedCollisionWorld } from "../../../shared/collision/SharedCollisionWorld";
 import { EntityRegistry } from "../../../shared/entities/EntityRegistry";
 import type { WeaponDef } from "../../../shared/entities/WeaponDef";
 import type { FPSController } from "../camera/FPSController";
-import { DROPPED_WEAPON_BOUNCE, ITEM_STEP_SECONDS, stepThrownItem, type ThrownItem } from "../shared/items/ItemThrow";
+import { ITEM_STEP_SECONDS, type Quat } from "../shared/items/ItemPhysics";
+import { type WeaponBox, weaponBox } from "../shared/items/WeaponBoxes";
 import { hidePickupPrompt, showPickupPrompt } from "../world/PickupPrompt";
 import { FPS, getActionKeyLabel } from "./FPSActions";
 
@@ -55,11 +50,14 @@ function isDefaultWeapon(w: string | null): boolean {
 
 /** Data passed from GameEvents per item_ entity in snapshot */
 export interface DroppedWeaponInfo {
+  /** Centre of its box when it has a rotation, else where it is */
   x: number;
   y: number;
   z: number;
   weaponId?: string;
   settled?: boolean;
+  /** How it lies, from the server; absent in recordings made before rotations were sent */
+  rotation?: Quat;
 }
 
 const activeDroppedWeaponVisuals = new Set<DroppedWeaponVisual>();
@@ -76,34 +74,26 @@ interface DroppedModelSources {
   park(weaponId: string, mesh: Mesh): boolean;
 }
 
-/** The start of a weapon's throw, from its weapon_drop event. */
-export interface DropThrow {
-  start: Vector3;
-  velocity: Vector3;
+/** Server ticks per second: what snapshot ticks count. */
+const TICK_RATE = 1 / ITEM_STEP_SECONDS;
+/** Pose samples kept per weapon. */
+const MAX_SAMPLES = 6;
+/** Most the render tick trails the newest snapshot before it catches up (snapshot intervals). */
+const MAX_LAG_INTERVALS = 3;
+
+/** On its side (a quarter roll about the barrel), turned to a heading of its own. */
+function lyingRotation(entityId: string): Quaternion {
+  let hash = 0;
+  for (let i = 0; i < entityId.length; i++) hash = (hash * 31 + entityId.charCodeAt(i)) | 0;
+  const yaw = ((hash >>> 0) % 628) / 100;
+  return Quaternion.RotationYawPitchRoll(yaw, 0, 0).multiply(Quaternion.RotationAxis(Vector3.Right(), Math.PI / 2));
 }
 
-/** The collision world items are thrown through, for the current map's sweep backend. */
-let throwWorld: { sweep: object; world: CollisionWorld } | null = null;
-function itemCollisionWorld(): CollisionWorld | null {
-  const sweep = getCollisionManager().getSweepBackend();
-  if (!sweep) return null;
-  if (throwWorld?.sweep !== sweep)
-    throwWorld = { sweep, world: new SharedCollisionWorld(new SweepBackendAdapter(sweep)) };
-  return throwWorld.world;
+interface PoseSample {
+  tick: number;
+  position: Vector3;
+  rotation: Quaternion | null;
 }
-
-/** Most a frame advances a throw: a stalled tab catches up without a burst of steps. */
-const MAX_THROW_CATCHUP_SECONDS = 0.25;
-/** How fast a landed weapon's tumble eases onto its side (per second). */
-const SETTLE_LEVEL_RATE = 6;
-/** Vertical speed either side of a step that makes it a bounce (units/s). */
-const BOUNCE_SPEED = 20;
-/** Spin kept through a bounce off the floor. */
-const BOUNCE_SPIN_KEPT = 0.5;
-/** Spin kept per throw step while sliding along the floor. */
-const SLIDE_SPIN_KEPT = 0.96;
-/** Roll per unit slid, so a sliding gun rolls with its speed (radians per unit). */
-const SLIDE_ROLL_PER_UNIT = 0.02;
 
 /** Visual representation of a single dropped weapon */
 class DroppedWeaponVisual {
@@ -112,24 +102,15 @@ class DroppedWeaponVisual {
   mesh: Mesh | null = null;
   private scene: Scene;
   private disposed: boolean = false;
-  private readonly useServerTransforms: boolean;
   private loadSource: "pending" | "cache-flat" | "cached-fallback" = "pending";
-  /** Server's authoritative position */
-  private serverPosition: Vector3 = Vector3.Zero();
-  /** The server's throw replayed here, or null when only the server's position is known */
-  private throw: ThrownItem | null = null;
-  private readonly throwWorld: CollisionWorld | null;
-  /** Where the throw was one step ago, for drawing between steps */
-  private readonly throwPrevious = new Vector3();
-  private throwElapsed = 0;
-  private lastUpdateMs = presentationNow();
-  /** Airborne spin (yaw), roll around the barrel (x) and end-over-end tumble (z), radians per second */
-  private spin = (Math.random() < 0.5 ? -1 : 1) * (5 + Math.random() * 4);
-  private rollRate = (Math.random() < 0.5 ? -1 : 1) * (6 + Math.random() * 5);
-  private tumbleRate = (Math.random() < 0.5 ? -1 : 1) * (4 + Math.random() * 4);
-  private yaw = Math.random() * Math.PI * 2;
-  private roll = 0;
-  private tumble = 0;
+  private readonly box: WeaponBox;
+  /** Recent server poses, oldest first */
+  private readonly samples: PoseSample[] = [];
+  /** Where it is drawn this frame: the box centre, or the server position without a rotation */
+  private readonly drawnPosition = new Vector3();
+  private readonly drawnRotation = new Quaternion();
+  private readonly lying: Quaternion;
+  private readonly offset = new Vector3();
   /** Whether the camera can see it (set by the renderer, applied once the model is in). */
   private visible = true;
   /** The model is whole (barrels attached), so it can be parked for the next drop. */
@@ -139,28 +120,19 @@ class DroppedWeaponVisual {
     entityId: string,
     weaponId: string,
     scene: Scene,
-    position: Vector3,
+    info: DroppedWeaponInfo,
+    tick: number,
     private readonly sources: DroppedModelSources,
-    thrown?: DropThrow,
-    useServerTransforms = false,
   ) {
     this.entityId = entityId;
     this.weaponId = weaponId;
     this.scene = scene;
-    this.useServerTransforms = useServerTransforms;
-    this.serverPosition.copyFrom(position);
-    this.throwWorld = useServerTransforms ? null : itemCollisionWorld();
-    if (thrown && this.throwWorld) {
-      this.throw = {
-        position: { x: thrown.start.x, y: thrown.start.y, z: thrown.start.z },
-        velocity: { x: thrown.velocity.x, y: thrown.velocity.y, z: thrown.velocity.z },
-        settled: false,
-        bounce: DROPPED_WEAPON_BOUNCE,
-      };
-      this.throwPrevious.copyFrom(thrown.start);
-    }
+    this.box = weaponBox(weaponId);
+    this.lying = lyingRotation(entityId);
+    this.addSample(tick, info);
+    this.drawAt(tick);
     activeDroppedWeaponVisuals.add(this);
-    background(this.loadModel(this.throw ? thrown!.start : position), "DroppedWeaponRenderer");
+    background(this.loadModel(this.drawnPosition.clone()), "DroppedWeaponRenderer");
   }
 
   private async loadModel(position: Vector3): Promise<void> {
@@ -264,128 +236,73 @@ class DroppedWeaponVisual {
     }
   }
 
-  /** A root-level mesh, placed and turned in world space by update(). */
-  private place(leader: Mesh, position: Vector3, scale: number): void {
+  /** A root-level mesh, placed and turned in world space by drawAt(). */
+  private place(leader: Mesh, _position: Vector3, scale: number): void {
     leader.parent = null;
     leader.name = `droppedWeapon_${this.entityId}`;
-    leader.position.copyFrom(position);
-    leader.rotationQuaternion = null;
-    leader.rotation.setAll(0);
+    leader.rotationQuaternion = new Quaternion();
     leader.isVisible = true;
     leader.scaling.setAll(scale);
     this.mesh = leader;
+    this.applyPose();
     leader.setEnabled(this.visible);
   }
 
-  /**
-   * Draw it or not. A hidden weapon keeps its model and its throw: out of
-   * view is not gone, and rebuilding it on the way back in re-tossed it.
-   */
+  /** Draw it or not. A hidden weapon keeps its model: out of view is not gone. */
   setVisible(visible: boolean): void {
     this.visible = visible;
     this.mesh?.setEnabled(visible);
   }
 
-  /** Where it is drawn: the model once loaded, the server's position before. */
+  /** Where it is: the centre of its box as drawn. */
   get position(): Vector3 {
-    return this.mesh?.position ?? this.serverPosition;
-  }
-
-  /** Whether it has come to rest: its throw settled, or the server said so. */
-  get resting(): boolean {
-    return this.throw ? this.throw.settled : this.serverSettled;
-  }
-  private serverSettled = false;
-
-  setServerPosition(x: number, y: number, z: number, settled = false): void {
-    this.serverPosition.set(x, y, z);
-    this.serverSettled = settled;
-    if (this.useServerTransforms && this.mesh) {
-      this.mesh.position.copyFrom(this.serverPosition);
-    }
+    return this.drawnPosition;
   }
 
   /**
-   * Turn the model's spin with what the throw did this step: a bounce knocks
-   * spin out of it and jolts it a little; sliding on the floor rolls it with
-   * its speed while the spin dies away.
+   * A server pose at a snapshot tick. A tick earlier than the newest (a
+   * demo seek back) starts the samples again from it.
    */
-  private reactToStep(fallingBefore: number): void {
-    const velocity = this.throw!.velocity;
-    // A real fall turned into a real rise: the slide move leaves a sliver of
-    // upward speed on a dead landing, which is not a bounce
-    if (fallingBefore < -BOUNCE_SPEED && velocity.y > BOUNCE_SPEED) {
-      this.spin *= BOUNCE_SPIN_KEPT;
-      this.tumbleRate = this.tumbleRate * BOUNCE_SPIN_KEPT + (Math.random() - 0.5) * 4;
-      this.rollRate = this.rollRate * BOUNCE_SPIN_KEPT + (Math.random() - 0.5) * 4;
-    } else if (velocity.y === 0) {
-      const sliding = Math.hypot(velocity.x, velocity.z);
-      this.spin *= SLIDE_SPIN_KEPT;
-      this.tumbleRate *= SLIDE_SPIN_KEPT;
-      this.rollRate = this.rollRate * SLIDE_SPIN_KEPT + Math.sign(this.rollRate || 1) * sliding * SLIDE_ROLL_PER_UNIT;
-    }
+  addSample(tick: number, info: DroppedWeaponInfo): void {
+    const last = this.samples[this.samples.length - 1];
+    if (last && tick === last.tick) return;
+    if (last && tick < last.tick) this.samples.length = 0;
+    const rotation = info.rotation
+      ? new Quaternion(info.rotation.x, info.rotation.y, info.rotation.z, info.rotation.w)
+      : null;
+    const position = new Vector3(info.x, info.y, info.z);
+    // A recording without rotations has the point it was stepped as, just off
+    // the floor: the box lying on its side sits half its thickness up
+    if (!rotation) position.y += this.box.size.z / 2 - 4;
+    this.samples.push({ tick, position, rotation });
+    if (this.samples.length > MAX_SAMPLES) this.samples.shift();
   }
 
-  /** Update each frame: step the throw, place and turn the model. */
-  update(): void {
-    // The presentation clock: a demo export steps it frame by frame.
-    const now = presentationNow();
-    const dt = Math.min(MAX_THROW_CATCHUP_SECONDS, (now - this.lastUpdateMs) / 1000);
-    this.lastUpdateMs = now;
+  /** Place the model at its pose at this (fractional) server tick. */
+  drawAt(tick: number): void {
+    const samples = this.samples;
+    if (samples.length === 0) return;
+    let to = samples.findIndex((sample) => sample.tick >= tick);
+    if (to < 0) to = samples.length - 1;
+    const from = Math.max(0, to - 1);
+    const a = samples[from];
+    const b = samples[to];
+    const t = b.tick > a.tick ? Math.max(0, Math.min(1, (tick - a.tick) / (b.tick - a.tick))) : 1;
+    Vector3.LerpToRef(a.position, b.position, t, this.drawnPosition);
+    const ra = a.rotation ?? this.lying;
+    const rb = b.rotation ?? this.lying;
+    Quaternion.SlerpToRef(ra, rb, t, this.drawnRotation);
+    this.applyPose();
+  }
+
+  /** The model's origin sits off its box centre by the turned centre offset. */
+  private applyPose(): void {
     const mesh = this.mesh;
-
-    let between = 0;
-    if (this.throw && this.throwWorld && !this.throw.settled) {
-      this.throwElapsed += dt;
-      while (this.throwElapsed >= ITEM_STEP_SECONDS && !this.throw.settled) {
-        const { x, y, z } = this.throw.position;
-        this.throwPrevious.set(x, y, z);
-        const falling = this.throw.velocity.y;
-        stepThrownItem(this.throw, this.throwWorld);
-        this.reactToStep(falling);
-        this.throwElapsed -= ITEM_STEP_SECONDS;
-      }
-      between = this.throw.settled ? 1 : this.throwElapsed / ITEM_STEP_SECONDS;
-    }
     if (!mesh) return;
-
-    // A demo places the model where the server had it; it still spins as it flies.
-    if (this.useServerTransforms) {
-      // Placed by setServerPosition
-    } else if (this.throw && !(this.throw.settled && this.serverSettled)) {
-      // The server's path, drawn between its steps
-      const { x, y, z } = this.throw.position;
-      const from = this.throwPrevious;
-      mesh.position.set(
-        from.x + (x - from.x) * between,
-        from.y + (y - from.y) * between,
-        from.z + (z - from.z) * between,
-      );
-    } else if (this.throw) {
-      // Both at rest. The drop's start crossed the network rounded, so a throw
-      // that slid along an edge can stop a little off the server's spot,
-      // where the pickup is: settle onto it gently
-      Vector3.LerpToRef(mesh.position, this.serverPosition, Math.min(1, dt * 4), mesh.position);
-    } else {
-      // Only the server's word: follow it, without the jumps of its snapshot rate
-      Vector3.LerpToRef(mesh.position, this.serverPosition, Math.min(1, dt * 20), mesh.position);
-    }
-
-    // Spinning, rolling and tumbling while it flies. At rest it lies flat on
-    // whichever side it was nearer to, at its last heading: on its side a gun
-    // is thin enough to lie on the floor, where upright its grip would sink in
-    if (this.resting) {
-      const ease = Math.min(1, dt * SETTLE_LEVEL_RATE);
-      const side = Math.round((this.roll - Math.PI / 2) / Math.PI) * Math.PI + Math.PI / 2;
-      const flat = Math.round(this.tumble / Math.PI) * Math.PI;
-      this.roll += (side - this.roll) * ease;
-      this.tumble += (flat - this.tumble) * ease;
-    } else {
-      this.yaw += this.spin * dt;
-      this.roll += this.rollRate * dt;
-      this.tumble += this.tumbleRate * dt;
-    }
-    mesh.rotation.set(this.roll, this.yaw, this.tumble);
+    const c = this.box.centre;
+    this.offset.set(c.x, c.y, c.z).rotateByQuaternionToRef(this.drawnRotation, this.offset);
+    mesh.position.copyFrom(this.drawnPosition).subtractInPlace(this.offset);
+    mesh.rotationQuaternion!.copyFrom(this.drawnRotation);
   }
 
   dispose(): void {
@@ -487,12 +404,6 @@ export class DroppedWeaponRenderer {
     return withDistantDetailDropped(await this.barrelCache.createInstance(path, 1));
   }
 
-  /** Throws stashed from weapon_drop events (entityId → throw, when) */
-  private pendingThrows: Map<string, { thrown: DropThrow; atMs: number }> = new Map();
-
-  /** How long after its weapon_drop event a weapon first seen is still in the air. */
-  private static readonly TOSS_FRESH_MS = 500;
-
   /** Currently tracked nearby dropped weapon for F prompt */
   private static nearbyDroppedWeapon: DroppedWeaponVisual | null = null;
 
@@ -504,42 +415,64 @@ export class DroppedWeaponRenderer {
   /** Moves and turns every dropped weapon each frame, between server updates */
   private readonly frameObserver: Observer<Scene> | null;
 
+  /** The newest snapshot tick, and the server tick drawn this frame (fractional). */
+  private latestTick = -1;
+  private renderTick = 0;
+  /** Ticks between snapshots, smoothed: how far behind the newest the render tick runs. */
+  private snapshotTicks = 1;
+  private lastFrameMs = presentationNow();
+
+  /**
+   * @param presentationOnly - demo playback: draw only, never prompt a swap
+   */
   constructor(
     scene: Scene,
-    private readonly useServerTransforms = false,
+    private readonly presentationOnly = false,
   ) {
     this.scene = scene;
     this.frameObserver = scene.onBeforeRenderObservable?.add(() => this.updateVisuals()) ?? null;
   }
 
-  /** Step each weapon's throw and place its model for this frame. */
-  updateVisuals(): void {
-    for (const visual of this.weapons.values()) visual.update();
-  }
-
   /**
-   * Stash a throw from its weapon_drop event.
-   * Called from GameEvents when weapon_drop fires — the throw is replayed
-   * when the corresponding item_ entity appears in snapshot.
+   * Advance the render tick on the presentation clock (a demo export steps it
+   * frame by frame) and place every weapon at it. It runs up to the newest
+   * snapshot and no further, so between snapshots a weapon moves from the
+   * last pose to the newest, and with no new snapshots — a paused demo — it
+   * holds still.
    */
-  stashThrow(entityId: string, thrown: DropThrow): void {
-    this.pendingThrows.set(entityId, { thrown, atMs: performance.now() });
-    // Auto-clean after 5 seconds (if entity never appears)
-    setTimeout(() => this.pendingThrows.delete(entityId), 5000);
+  updateVisuals(): void {
+    const now = presentationNow();
+    const dt = Math.min(0.25, Math.max(0, (now - this.lastFrameMs) / 1000));
+    this.lastFrameMs = now;
+    this.renderTick += dt * TICK_RATE;
+    const lag = this.latestTick - this.renderTick;
+    if (lag > MAX_LAG_INTERVALS * this.snapshotTicks) this.renderTick = this.latestTick - this.snapshotTicks;
+    if (this.renderTick > this.latestTick) this.renderTick = this.latestTick;
+    for (const visual of this.weapons.values()) visual.drawAt(this.renderTick);
   }
 
   /**
    * Sync with server entity state — the ONLY entry point for lifecycle management.
    * Called each frame with all item_ entities from the server snapshot.
    *
-   * - New entity → spawn visual, replaying its throw when its drop was seen
-   * - Existing entity → step its throw, or follow the server's position
+   * - New entity → spawn visual at its pose
+   * - Existing entity → a new pose sample at this snapshot's tick
    * - Missing entity → dispose visual (the server sends every
    *   dropped weapon regardless of PVS, so missing means picked up or expired)
    * - Out of the camera's PVS → hidden, kept
    */
-  syncServerEntities(entities: Map<string, DroppedWeaponInfo>): void {
+  syncServerEntities(entities: Map<string, DroppedWeaponInfo>, tick?: number): void {
     if (this.disposed) return;
+    const snapshotTick = tick ?? this.latestTick + 1;
+    if (snapshotTick !== this.latestTick) {
+      if (this.latestTick < 0 || snapshotTick < this.latestTick) {
+        // First snapshot, or a demo seek back: start drawing from here
+        this.renderTick = snapshotTick;
+      } else {
+        this.snapshotTicks = this.snapshotTicks * 0.8 + (snapshotTick - this.latestTick) * 0.2;
+      }
+      this.latestTick = snapshotTick;
+    }
     // 1. Remove visuals for entities that server no longer sends
     const toRemove: string[] = [];
     for (const entityId of this.weapons.keys()) {
@@ -564,29 +497,12 @@ export class DroppedWeaponRenderer {
     for (const [entityId, info] of entities) {
       const existing = this.weapons.get(entityId);
       if (existing) {
-        // Update server position + glow/lerp
-        existing.setServerPosition(info.x, info.y, info.z, info.settled);
+        existing.addSample(snapshotTick, info);
       } else if (info.weaponId) {
-        // New entity — spawn visual
-        // A toss only while the drop is fresh. One first seen seconds later has
-        // landed: thrown again from there, it hopped off its resting place (W7).
-        const pending = this.pendingThrows.get(entityId);
-        this.pendingThrows.delete(entityId);
-        const thrown =
-          pending && performance.now() - pending.atMs <= DroppedWeaponRenderer.TOSS_FRESH_MS
-            ? pending.thrown
-            : undefined;
-
-        const visual = new DroppedWeaponVisual(
+        this.weapons.set(
           entityId,
-          info.weaponId,
-          this.scene,
-          new Vector3(info.x, info.y, info.z),
-          this.sources,
-          thrown,
-          this.useServerTransforms,
+          new DroppedWeaponVisual(entityId, info.weaponId, this.scene, info, snapshotTick, this.sources),
         );
-        this.weapons.set(entityId, visual);
       }
     }
 
@@ -600,7 +516,7 @@ export class DroppedWeaponRenderer {
 
     // 4. Check pickup proximity for live play only. Demo snapshot mode is
     // presentation-only and must never expose an interactive swap prompt.
-    if (!this.useServerTransforms) this.checkPickupProximity();
+    if (!this.presentationOnly) this.checkPickupProximity();
   }
 
   /**
@@ -670,7 +586,7 @@ export class DroppedWeaponRenderer {
 
     for (const visual of this.weapons.values()) {
       if (!visual.mesh) continue;
-      const meshPos = visual.mesh.getAbsolutePosition();
+      const meshPos = visual.position;
 
       const dx = playerPos.x - meshPos.x;
       const dz = playerPos.z - meshPos.z;
@@ -740,7 +656,6 @@ export class DroppedWeaponRenderer {
     this.weapons.clear();
     for (const idle of this.idle.values()) disposeModelResources(idle);
     this.idle.clear();
-    this.pendingThrows.clear();
     this.fallbackCache?.dispose();
     this.barrelCache?.dispose();
   }

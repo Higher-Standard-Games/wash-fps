@@ -9,6 +9,7 @@ import { Scene } from "@babylonjs/core/scene";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EntityRegistry } from "../../../../shared/entities/EntityRegistry";
 import { PLASMAGUN } from "../../shared/entities/definitions/weapons/plasmagun";
+import { weaponBox } from "../../shared/items/WeaponBoxes";
 import type { DroppedWeaponInfo } from "../DroppedWeaponRenderer";
 
 /**
@@ -137,8 +138,8 @@ describe("dropped weapons coming and going", () => {
       scene.current.animationGroups.length,
     ];
     const entities = new Map<string, DroppedWeaponInfo>([
-      ["item_a", { x: 10, y: 20, z: 30, weaponId: "plasmagun" }],
-      ["item_b", { x: 50, y: 60, z: 70, weaponId: "plasmagun" }],
+      ["item_a", { x: 10, y: 20, z: 30, weaponId: "plasmagun", rotation: { x: 0, y: 0, z: 0, w: 1 } }],
+      ["item_b", { x: 50, y: 60, z: 70, weaponId: "plasmagun", rotation: { x: 0, y: 0, z: 0, w: 1 } }],
     ]);
     renderer.syncServerEntities(entities);
     await vi.waitFor(() =>
@@ -147,7 +148,11 @@ describe("dropped weapons coming and going", () => {
     expect(scene.mainLoads).toBe(1);
     expect(scene.barrelLoads).toBe(1);
     const gun = scene.current.getMeshByName("droppedWeapon_item_a")!;
-    expect(gun.position.asArray()).toEqual([10, 20, 30]);
+    // The box centre is the server's position; the model's origin sits off it
+    const centre = weaponBox("plasmagun").centre;
+    expect(gun.position.x).toBeCloseTo(10 - centre.x, 5);
+    expect(gun.position.y).toBeCloseTo(20 - centre.y, 5);
+    expect(gun.position.z).toBeCloseTo(30 - centre.z, 5);
     const barrels = gun.getChildMeshes(false).filter((m) => m.name === "__root__");
     expect(barrels).toHaveLength(2);
     expect(barrels.map((m) => m.position.asArray())).toEqual([

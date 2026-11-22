@@ -1,6 +1,7 @@
-import { Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { Scene } from "@babylonjs/core/scene";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { weaponBox } from "../../shared/items/WeaponBoxes";
 import type { DroppedWeaponInfo } from "../DroppedWeaponRenderer";
 
 /**
@@ -8,8 +9,7 @@ import type { DroppedWeaponInfo } from "../DroppedWeaponRenderer";
  *
  * The server sends every dropped weapon whatever the PVS, so a weapon missing
  * from a snapshot is gone. One that is merely behind a wall stays: rebuilding it
- * on the way back into view loaded the model again and tossed it with a new
- * spin, so it hopped and landed at a new angle.
+ * on the way back into view loaded the model again.
  */
 const pvs = vi.hoisted(() => ({ visible: new Set<number>() }));
 
@@ -31,10 +31,6 @@ vi.mock("../../../../engine/physics/PhysicsSystem", () => ({
   PhysicsSystem: { getInstance: () => ({ removeBody: vi.fn(() => true) }) },
 }));
 vi.mock("../../world/PickupPrompt", () => ({ hidePickupPrompt: vi.fn(), showPickupPrompt: vi.fn() }));
-// A map's collision is there; nothing here steps a throw through it
-vi.mock("../../../../engine/physics/CollisionManager", () => ({
-  getCollisionManager: () => ({ getSweepBackend: () => ({}) }),
-}));
 
 const { DroppedWeaponRenderer } = await import("../DroppedWeaponRenderer");
 
@@ -44,9 +40,9 @@ interface Visual {
   dispose(): void;
 }
 
-function renderer(serverTransforms = true) {
-  // Demo-style (server transforms) by default, so no pickup prompt or throw is involved.
-  const r = new DroppedWeaponRenderer({} as Scene, serverTransforms);
+function renderer(presentationOnly = true) {
+  // Demo-style (presentation only) by default, so no pickup prompt is involved.
+  const r = new DroppedWeaponRenderer({} as Scene, presentationOnly);
   const weapons = (r as unknown as { weapons: Map<string, Visual> }).weapons;
   const sync = (ids: Record<string, number>) => {
     const entities = new Map<string, DroppedWeaponInfo>();
@@ -94,26 +90,42 @@ describe("dropped weapons and the camera's PVS", () => {
     r.dispose();
   });
 
-  it("eases a weapon seen without its drop onto the server's position", () => {
-    const { r, weapons, sync } = renderer(false);
+  it("draws between the server's poses on its tick clock, and holds still without new ones", () => {
+    const { r, weapons } = renderer(false);
     let clock = 1000;
-    const now = vi.spyOn(performance, "now").mockImplementation(() => (clock += 16));
+    const now = vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const sample = (tick: number, x: number) =>
+      r.syncServerEntities(
+        new Map([["item_1", { x, y: 50, z: 0, weaponId: "rlauncher", rotation: { x: 0, y: 0, z: 0, w: 1 } }]]),
+        tick,
+      );
     try {
-      sync({ item_1: 100 });
-      const visual = weapons.get("item_1") as unknown as Visual;
-      const mesh = {
-        name: "dropped_item_1",
-        position: new Vector3(90, 0, 0),
-        rotation: new Vector3(),
-        setEnabled: vi.fn(),
-        isDisposed: () => false,
-      };
+      sample(100, 0);
+      const visual = weapons.get("item_1") as unknown as Visual & { position: Vector3 };
+      const mesh = { position: new Vector3(), rotationQuaternion: new Quaternion(), setEnabled: vi.fn() };
       visual.mesh = mesh;
-      for (let i = 0; i < 60; i++) {
-        sync({ item_1: 100 });
+      sample(102, 20);
+      r.updateVisuals();
+      // Two ticks behind the newest at first, then half way after one tick of time
+      clock += 8;
+      r.updateVisuals();
+      expect(visual.position.x).toBeCloseTo(10, 0);
+      // The model's origin sits off the box centre by the turned centre offset
+      const centre = weaponBox("rlauncher").centre;
+      expect(mesh.position.x).toBeCloseTo(visual.position.x - centre.x, 3);
+      expect(mesh.position.y).toBeCloseTo(50 - centre.y, 3);
+
+      // No new snapshot (a paused demo): it reaches the newest pose and stays
+      for (let i = 0; i < 30; i++) {
+        clock += 16;
         r.updateVisuals();
       }
-      expect(mesh.position.x).toBeCloseTo(100, 1);
+      expect(visual.position.x).toBeCloseTo(20, 5);
+
+      // A seek back starts again from the earlier pose
+      sample(50, -40);
+      r.updateVisuals();
+      expect(visual.position.x).toBeCloseTo(-40, 5);
       visual.mesh = null;
     } finally {
       now.mockRestore();
@@ -121,26 +133,20 @@ describe("dropped weapons and the camera's PVS", () => {
     }
   });
 
-  it("replays the throw of a weapon first seen as it drops, not of one first seen after it landed", () => {
-    const { r, weapons, sync } = renderer(false);
-    const now = vi.spyOn(performance, "now");
-    const throwOf = (id: string) => (weapons.get(id) as unknown as { throw: { position: unknown } | null }).throw;
+  it("turns the model to the server's rotation", () => {
+    const { r, weapons } = renderer(false);
+    const quarter = Quaternion.RotationAxis(Vector3.Up(), Math.PI / 2);
+    const rotation = { x: quarter.x, y: quarter.y, z: quarter.z, w: quarter.w };
     try {
-      const thrown = { start: new Vector3(10, 64, 20), velocity: new Vector3(0, 200, 300) };
-      now.mockReturnValue(1000);
-      r.stashThrow("item_1", thrown);
-      r.stashThrow("item_2", thrown);
-      now.mockReturnValue(1050);
-      sync({ item_1: 100 });
-      // From the drop's start, as the server steps it, not the first snapshot's place
-      expect(throwOf("item_1")?.position).toEqual({ x: 10, y: 64, z: 20 });
-
-      // Seen four seconds on, it has landed: thrown again, it hopped (W7).
-      now.mockReturnValue(5000);
-      sync({ item_2: 200 });
-      expect(throwOf("item_2")).toBeNull();
+      r.syncServerEntities(new Map([["item_1", { x: 0, y: 0, z: 0, weaponId: "rlauncher", rotation }]]), 10);
+      const visual = weapons.get("item_1") as unknown as Visual;
+      const mesh = { position: new Vector3(), rotationQuaternion: new Quaternion(), setEnabled: vi.fn() };
+      visual.mesh = mesh;
+      r.updateVisuals();
+      expect(mesh.rotationQuaternion.y).toBeCloseTo(quarter.y, 5);
+      expect(mesh.rotationQuaternion.w).toBeCloseTo(quarter.w, 5);
+      visual.mesh = null;
     } finally {
-      now.mockRestore();
       r.dispose();
     }
   });

@@ -116,6 +116,14 @@ interface WeaponMetaComponent extends IComponent {
   settled: boolean;
 }
 
+/** The decoded `orientation` of an `item_` entity: how a thrown weapon lies. */
+interface OrientationComponent extends IComponent {
+  x: number;
+  y: number;
+  z: number;
+  w: number;
+}
+
 /**
  * The local player's `movementState`: the simulation's component offline, or the
  * snapshot decoder's reconstruction of it (crouch, slide, wall jump and the view
@@ -807,6 +815,7 @@ export function handleServerStateUpdate(ctx: GameEventContext, state: GameState)
         if (id.startsWith("item_")) {
           const t = entity.getComponent<TransformComponent>("transform");
           const wm = entity.getComponent<WeaponMetaComponent>("weaponMeta");
+          const rotation = entity.getComponent<OrientationComponent>("orientation");
           if (t?.position) {
             itemEntities.set(id, {
               x: t.position.x,
@@ -814,11 +823,12 @@ export function handleServerStateUpdate(ctx: GameEventContext, state: GameState)
               z: t.position.z,
               weaponId: wm?.weaponId,
               settled: wm?.settled ?? false,
+              rotation: rotation ? { x: rotation.x, y: rotation.y, z: rotation.z, w: rotation.w } : undefined,
             });
           }
         }
       }
-      ctx.droppedWeaponRenderer.syncServerEntities(itemEntities);
+      ctx.droppedWeaponRenderer.syncServerEntities(itemEntities, state.tick);
     }
   }
 
@@ -1076,39 +1086,16 @@ function disposeDetachedModel(model: PlayerModelInstance): void {
   }
 }
 
-function handleWeaponDrop(ctx: GameEventContext, event: WeaponDropEvent): void {
-  // The entity-driven system spawns the visual when the item_ entity appears
-  // in snapshot, and replays the throw this event starts.
+function handleWeaponDrop(ctx: GameEventContext, _event: WeaponDropEvent): void {
+  // The renderer draws the weapon from its item_ entity's pose; a drop is the
+  // moment to have it ready.
   const gameScene = CameraSystem.getInstance().getCamera()?.getScene();
-
-  // Lazy-init renderer
-  if (!ctx.droppedWeaponRenderer && gameScene) {
-    import("../client/DroppedWeaponRenderer")
-      .then(({ DroppedWeaponRenderer }) => {
-        if (!ctx.droppedWeaponRenderer && gameScene) {
-          ctx.droppedWeaponRenderer = new DroppedWeaponRenderer(gameScene);
-        }
-        // Stash velocity for when entity appears in snapshot
-        if (ctx.droppedWeaponRenderer && event.entityId) {
-          ctx.droppedWeaponRenderer.stashThrow(event.entityId, dropThrowOf(event));
-        }
-      })
-      .catch(logRejection("GameEvents"));
-    return;
-  }
-
-  // Stash the throw for when the item appears
-  if (ctx.droppedWeaponRenderer && event.entityId) {
-    ctx.droppedWeaponRenderer.stashThrow(event.entityId, dropThrowOf(event));
-  }
-}
-
-/** The throw a weapon_drop starts: where it leaves the hand, and how fast. */
-function dropThrowOf(event: WeaponDropEvent): { start: Vector3; velocity: Vector3 } {
-  return {
-    start: new Vector3(event.x, event.y, event.z),
-    velocity: new Vector3(event.velX || 0, event.velY || 0, event.velZ || 0),
-  };
+  if (ctx.droppedWeaponRenderer || !gameScene) return;
+  import("../client/DroppedWeaponRenderer")
+    .then(({ DroppedWeaponRenderer }) => {
+      if (!ctx.droppedWeaponRenderer) ctx.droppedWeaponRenderer = new DroppedWeaponRenderer(gameScene);
+    })
+    .catch(logRejection("GameEvents"));
 }
 
 /**

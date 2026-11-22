@@ -70,7 +70,7 @@ describe("DemoRecorder min-duration guard", () => {
     written.push(fp);
     const reader = new DemoReader(new Uint8Array(fs.readFileSync(fp)));
     expect(reader.readHeader()).toMatchObject({
-      version: 8,
+      version: 9,
       private: true,
       matchId: "match-verified",
       players: [
@@ -116,7 +116,7 @@ describe("DemoRecorder min-duration guard", () => {
     // Recordings are gzipped on disk; the header is in the plain bytes
     const bytes = stored[0] === 0x1f && stored[1] === 0x8b ? new Uint8Array(zlib.gunzipSync(stored)) : stored;
     expect(new DemoReader(bytes).readHeader()).toMatchObject({
-      version: 8,
+      version: 9,
       campaign: "cartel-contract",
       private: true,
     });
@@ -166,7 +166,7 @@ describe("DemoRecorder min-duration guard", () => {
     const file = await rec.stop();
     written.push(file);
     const reader = new DemoReader(new Uint8Array(fs.readFileSync(file)));
-    expect(reader.readHeader().version).toBe(8);
+    expect(reader.readHeader().version).toBe(9);
     expect(reader.readAllFrames()[0].state.events[0]).toMatchObject({ objective: { disabledModels: [5, 6] } });
   });
 

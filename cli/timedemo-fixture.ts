@@ -100,6 +100,7 @@ async function record(
     });
   try {
     server.setCollisionWorld(collision.collision);
+    server.setItemSolids(collision.itemSolids);
     server.setSpawnPoints(collision.spawnPoints, collision.teamSpawnPoints);
     server.setMapData(collision.entities, collision.models);
     server.setPickupItems(collision.pickups);

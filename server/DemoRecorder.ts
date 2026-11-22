@@ -53,9 +53,10 @@ const DEMO_MAGIC = new Uint8Array([0x53, 0x48, 0x41, 0x47]); // "SHAG"
  * Version 7 retains v6's layout and adds an optional look byte (flag 0x40) to
  * each player's snapshot record: a free-for-all player's body and colour.
  * Version 8 adds the campaign mission to the header, after the visibility
- * byte; frames keep the version 7 layout.
+ * byte; frames keep the version 7 layout. Version 9 adds an orientation to
+ * thrown weapons' item entities (entity flag 0x80, an extension byte).
  */
-const DEMO_VERSION = 8;
+const DEMO_VERSION = 9;
 
 // ── Types ───────────────────────────────────────────────────────────────
 

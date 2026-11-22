@@ -65,7 +65,9 @@ Server auto-gives the ammo on touch. The HUD ammo counter updates immediately. N
 
 ## Dropped Weapons
 
-When a player dies, their non-Blade weapons drop as physical entities with Havok dynamic-body tumble. They land via BSP collision, settle, and become regular weapon pickups that other players can grab. Dropped weapons carry the ammo their owner had at the moment of death.
+When a player dies, their non-Blade weapons drop, and a weapon swapped for one on the ground drops too. The game server throws each one as a Havok rigid body the size of the gun. It tumbles, bounces off the map and off other dropped guns, and comes to rest lying as it fell. Everyone sees the server's throw, and demos record it, so a paused demo holds the gun still in the air. Dropped weapons carry the ammo their owner had at the moment of death.
+
+Map weapons land the same way: when the map loads, each is tossed a little from where the mapper put it and lies where it comes to rest. The pickup is where the gun lies.
 
 ## Pickup Respawn
 

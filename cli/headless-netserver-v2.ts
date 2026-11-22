@@ -321,6 +321,7 @@ async function main(): Promise<void> {
 
   if (bspData) {
     server.setCollisionWorld(bspData.collision);
+    server.setItemSolids(bspData.itemSolids);
     server.setSpawnPoints(bspData.spawnPoints, bspData.teamSpawnPoints);
     server.setMapData(bspData.entities, bspData.models);
     server.setPickupItems(bspData.pickups);

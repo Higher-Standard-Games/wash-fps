@@ -176,6 +176,7 @@ async function playMatch(args: Args, port: number, aFirst: boolean, match: numbe
     gametype,
   );
   server.setCollisionWorld(bsp.collision);
+  server.setItemSolids(bsp.itemSolids);
   server.setSpawnPoints(bsp.spawnPoints, bsp.teamSpawnPoints);
   server.setMapData(bsp.entities, bsp.models);
   server.setPickupItems(bsp.pickups);

@@ -245,6 +245,15 @@ export function buildSnapshot(ctx: SnapshotContext): GameState {
           deserialize: _noopDeserialize,
           clone: _shallowClone,
         });
+        // How a Havok-thrown weapon lies; a point-stepped one has none
+        if (meta.rotation) {
+          itemEntity.addComponent("orientation", {
+            ...meta.rotation,
+            serialize: _noopSerialize,
+            deserialize: _noopDeserialize,
+            clone: _shallowClone,
+          });
+        }
       }
       gameState.entities.set(itemEntity.id, itemEntity);
       continue;

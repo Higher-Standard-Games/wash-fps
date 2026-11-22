@@ -5,9 +5,12 @@
  * Dropped weapons are EntityType.Item entities with position + metadata.
  * They can be picked up by other players and despawn after a timeout.
  *
- * Physics: the server steps each drop with the shared item throw
- * (shared/items/ItemThrow), the same arc map weapons land with.
- * Clients use Havok for visual physics but converge to server position.
+ * Physics: with the map's Havok solids (setItemSolids) each drop is a rigid
+ * box the size of its model in one live item world: it flies, tumbles,
+ * bounces off the map and the other drops, and comes to rest, after which it
+ * is held still. Its position and rotation go out in snapshots and clients
+ * draw them. Without solids a drop is stepped as a small box through the
+ * collision world (shared/items/ItemThrow) and has no rotation.
  */
 
 import type { SubsystemConfig } from "@engine/server/core/Subsystem";
@@ -18,7 +21,9 @@ import { DEFAULT_PHYSICS_TICK_RATE as TICK_RATE } from "@shared/server/simulatio
 import type { EntityId, TickNumber } from "@shared/server/simulation/types";
 import { entityId } from "@shared/server/simulation/types";
 import type { CollisionWorld } from "../../../../engine/network/systems/collision/CollisionWorld";
+import { type ItemPose, type ItemSolids, ItemWorld, type Quat, yawQuat } from "../../shared/items/ItemPhysics";
 import { DROPPED_WEAPON_BOUNCE, ITEM_GRAVITY, stepThrownItem } from "../../shared/items/ItemThrow";
+import { weaponBox } from "../../shared/items/WeaponBoxes";
 
 // ═══════════════════════════════════════════════════════════════════
 // TYPES
@@ -36,6 +41,10 @@ interface DroppedWeaponMeta {
   settled: boolean;
   /** Floor Y for this weapon (derived from spawn position) */
   floorY: number;
+  /** Its body in the item world, or null when it is stepped as a point */
+  body: number | null;
+  /** How it lies, for a Havok body; null for a point */
+  rotation: Quat | null;
 }
 
 /** Request to spawn a dropped weapon */
@@ -44,6 +53,8 @@ export interface WeaponDropRequest {
   ammo: number;
   position: { x: number; y: number; z: number };
   velocity?: { x: number; y: number; z: number };
+  /** Tumble it leaves the hand with, radians/s about world axes */
+  spin?: { x: number; y: number; z: number };
 }
 
 /** Event emitted when a weapon is dropped (for client broadcast) */
@@ -84,6 +95,12 @@ const SETTLE_SPEED = 5;
 /** Bounce coefficient (energy retained per bounce) */
 const BOUNCE_COEFF = 0.3;
 
+/** How far below the map's lowest solid a falling drop is gone (units). */
+const OUT_OF_MAP = 256;
+
+/** Tumble given to a drop that asks for none (rad/s). */
+const DEFAULT_SPIN = { x: 0, y: 2, z: 6 };
+
 // ═══════════════════════════════════════════════════════════════════
 // DROPPED WEAPON SYSTEM
 // ═══════════════════════════════════════════════════════════════════
@@ -110,6 +127,10 @@ export class DroppedWeaponSystem extends Subsystem {
   /** Collision world for floor detection (optional) */
   private collisionWorld: CollisionWorld | null = null;
 
+  /** Havok world the drops fly in, when the map's solids are set */
+  private items: ItemWorld | null = null;
+  private readonly scratchPose: ItemPose = { position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } };
+
   constructor() {
     super(CONFIG);
     this.despawnTicks = DESPAWN_TIME * BASE_TICK_RATE;
@@ -123,6 +144,13 @@ export class DroppedWeaponSystem extends Subsystem {
    */
   setCollisionWorld(collision: CollisionWorld): void {
     this.collisionWorld = collision;
+  }
+
+  /** Throw drops as Havok bodies over these solids; null steps them as points. */
+  setItemSolids(solids: ItemSolids | null): void {
+    this.items?.dispose();
+    this.items = solids ? new ItemWorld(solids) : null;
+    for (const meta of this.droppedWeapons.values()) meta.body = null;
   }
 
   // ────────────────────────────────────────────────────────────────
@@ -156,6 +184,8 @@ export class DroppedWeaponSystem extends Subsystem {
    * Remove a dropped weapon after it's been picked up
    */
   removeDroppedWeapon(eId: EntityId): void {
+    const meta = this.droppedWeapons.get(eId);
+    if (meta?.body != null) this.items?.remove(meta.body);
     this.droppedWeapons.delete(eId);
   }
 
@@ -164,6 +194,7 @@ export class DroppedWeaponSystem extends Subsystem {
     for (const eId of this.droppedWeapons.keys()) {
       state.removeEntity(eId);
     }
+    this.items?.clear();
     this.droppedWeapons.clear();
     this.pendingDrops = [];
     this.pendingDropEvents = [];
@@ -177,48 +208,111 @@ export class DroppedWeaponSystem extends Subsystem {
     const tickNum = tick as number;
 
     // 1. Process pending drops → spawn entities
-    for (const drop of this.pendingDrops) {
-      const vel = drop.velocity || { x: 0, y: 150, z: 0 };
-      const id = entityId(this.nextDropId++);
-      const entity = createDroppedWeaponEntity(id, drop.position, vel, drop.weaponId);
-      state.addEntity(entity);
-
-      // Find real floor Y using BSP collision trace (if available)
-      let floorY = drop.position.y - PLAYER_ORIGIN_HEIGHT; // Fallback estimate
-      if (this.collisionWorld) {
-        const traceStart = { x: drop.position.x, y: drop.position.y, z: drop.position.z };
-        const traceEnd = { x: drop.position.x, y: drop.position.y - 2000, z: drop.position.z };
-        const result = this.collisionWorld.trace(traceStart, traceEnd);
-        if (result.hit && result.hitPoint) {
-          floorY = result.hitPoint.y;
-        }
-      }
-      const meta: DroppedWeaponMeta = {
-        entityId: id,
-        weaponId: drop.weaponId,
-        ammo: drop.ammo,
-        spawnTick: tickNum,
-        velocity: { ...vel },
-        settled: false,
-        floorY,
-      };
-      this.droppedWeapons.set(id, meta);
-
-      // Emit event for client (includes velocity for Havok toss)
-      this.pendingDropEvents.push({
-        entityId: `item_${id}`,
-        weaponId: drop.weaponId,
-        x: drop.position.x,
-        y: drop.position.y,
-        z: drop.position.z,
-        velX: vel.x,
-        velY: vel.y,
-        velZ: vel.z,
-      });
-    }
+    for (const drop of this.pendingDrops) this.spawn(state, drop, tickNum);
     this.pendingDrops = [];
 
-    // 2. Tick physics for unsettled weapons
+    // 2. Move the drops still in flight
+    if (this.items) this.stepBodies(state);
+    else this.stepPoints(state);
+
+    // 3. Despawn expired drops
+    const entitiesToRemove: EntityId[] = [];
+    for (const [eId, meta] of this.droppedWeapons) {
+      if (tickNum - meta.spawnTick >= this.despawnTicks) {
+        entitiesToRemove.push(eId);
+      }
+    }
+    for (const eId of entitiesToRemove) {
+      state.removeEntity(eId);
+      this.removeDroppedWeapon(eId);
+    }
+  }
+
+  private spawn(state: WorldState, drop: WeaponDropRequest, tickNum: number): void {
+    const vel = drop.velocity || { x: 0, y: 150, z: 0 };
+    const id = entityId(this.nextDropId++);
+    let start = drop.position;
+    let body: number | null = null;
+    let rotation: Quat | null = null;
+    if (this.items) {
+      // Barrel (+x) along the throw; turned or lifted where that starts inside a wall
+      const box = weaponBox(drop.weaponId);
+      const heading = Math.atan2(-vel.z, vel.x);
+      const pose = this.items.clearStart(box, { position: { ...drop.position }, rotation: yawQuat(heading) });
+      body = this.items.add({ box, pose, velocity: vel, spin: drop.spin ?? DEFAULT_SPIN });
+      start = pose.position;
+      rotation = { ...pose.rotation };
+    }
+    const entity = createDroppedWeaponEntity(id, start, vel, drop.weaponId);
+    state.addEntity(entity);
+
+    // Find real floor Y using BSP collision trace (if available)
+    let floorY = start.y - PLAYER_ORIGIN_HEIGHT; // Fallback estimate
+    if (this.collisionWorld) {
+      const traceStart = { x: start.x, y: start.y, z: start.z };
+      const traceEnd = { x: start.x, y: start.y - 2000, z: start.z };
+      const result = this.collisionWorld.trace(traceStart, traceEnd);
+      if (result.hit && result.hitPoint) {
+        floorY = result.hitPoint.y;
+      }
+    }
+    this.droppedWeapons.set(id, {
+      entityId: id,
+      weaponId: drop.weaponId,
+      ammo: drop.ammo,
+      spawnTick: tickNum,
+      velocity: { ...vel },
+      settled: false,
+      floorY,
+      body,
+      rotation,
+    });
+
+    this.pendingDropEvents.push({
+      entityId: `item_${id}`,
+      weaponId: drop.weaponId,
+      x: start.x,
+      y: start.y,
+      z: start.z,
+      velX: vel.x,
+      velY: vel.y,
+      velZ: vel.z,
+    });
+  }
+
+  /** One Havok step for every body in flight; their poses onto their entities. */
+  private stepBodies(state: WorldState): void {
+    const items = this.items!;
+    if (!items.moving) return;
+    items.step(this.dt);
+    const pose = this.scratchPose;
+    const lost: EntityId[] = [];
+    for (const [eId, meta] of this.droppedWeapons) {
+      if (meta.settled || meta.body === null) continue;
+      const entity = state.getEntity(eId);
+      if (!entity?.transform || !items.pose(meta.body, pose)) continue;
+      const pos = entity.transform.position;
+      pos.x = pose.position.x;
+      pos.y = pose.position.y;
+      pos.z = pose.position.z;
+      meta.rotation = { ...pose.rotation };
+      meta.settled = items.settled(meta.body);
+      if (meta.settled) {
+        meta.velocity = { x: 0, y: 0, z: 0 };
+      } else {
+        items.velocity(meta.body, meta.velocity);
+      }
+      if (entity.physics) entity.physics.velocity = { ...meta.velocity };
+      if (pos.y < items.solids.lowestY - OUT_OF_MAP) lost.push(eId);
+    }
+    for (const eId of lost) {
+      state.removeEntity(eId);
+      this.removeDroppedWeapon(eId);
+    }
+  }
+
+  /** Drops without Havok: a small box stepped through the collision world. */
+  private stepPoints(state: WorldState): void {
     for (const [eId, meta] of this.droppedWeapons) {
       if (meta.settled) continue;
 
@@ -267,18 +361,6 @@ export class DroppedWeaponSystem extends Subsystem {
       if (entity.physics) {
         entity.physics.velocity = { ...vel };
       }
-    }
-
-    // 3. Despawn expired drops
-    const entitiesToRemove: EntityId[] = [];
-    for (const [eId, meta] of this.droppedWeapons) {
-      if (tickNum - meta.spawnTick >= this.despawnTicks) {
-        entitiesToRemove.push(eId);
-      }
-    }
-    for (const eId of entitiesToRemove) {
-      state.removeEntity(eId);
-      this.droppedWeapons.delete(eId);
     }
   }
 }

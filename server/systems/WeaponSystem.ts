@@ -109,6 +109,12 @@ const BULLET_SPREAD_SALT = 7919;
 /** Seed salt for the heading a death's weapon scatter starts from. */
 const DEATH_SCATTER_SALT = 6151;
 
+/** The tumble a weapon leaves the hand with: mostly end over end, some roll and turn (rad/s). */
+function dropSpin(rng: () => number): { x: number; y: number; z: number } {
+  const over = (rng() < 0.5 ? -1 : 1) * (5 + rng() * 5);
+  return { x: (rng() - 0.5) * 8, y: (rng() - 0.5) * 4, z: over };
+}
+
 /**
  * Event emitted when a player starts or stops charging a weapon
  */
@@ -797,6 +803,7 @@ export class WeaponSystem extends Subsystem {
           y: 180 + rng() * 60, // 180-240 upward
           z: Math.sin(angle) * hSpeed,
         },
+        spin: dropSpin(rng),
       });
     }
 
@@ -882,6 +889,7 @@ export class WeaponSystem extends Subsystem {
           y: 200 + rng() * 80, // 200-280 upward
           z: Math.sin(angle) * hSpeed,
         },
+        spin: dropSpin(rng),
       });
 
       const idx = state.weapons.indexOf(weaponId);

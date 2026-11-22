@@ -128,6 +128,7 @@ async function main(): Promise<void> {
   };
   const server = new GameServer(config, makeGametype(args.gametype));
   server.setCollisionWorld(bspData.collision);
+  server.setItemSolids(bspData.itemSolids);
   server.setSpawnPoints(bspData.spawnPoints, bspData.teamSpawnPoints);
   server.setMapData(bspData.entities, bspData.models);
   server.setPickupItems(bspData.pickups);

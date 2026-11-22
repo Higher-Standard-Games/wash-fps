@@ -14,8 +14,10 @@ import type { CollisionWorld } from "../../../engine/network/systems/collision/C
 import { extractSpawnPoints, extractTeamSpawnPoints, type SpawnVec3 } from "../../../shared/bsp/SpawnPointTable";
 import type { TriggerVolume } from "../../../shared/bsp/TriggerTable";
 import { extractTriggerVolumes } from "../../../shared/bsp/TriggerTable";
+import { createItemSolids } from "../server/HavokNode";
 import type { PickupEntry } from "../shared/bsp/PickupTable";
 import { extractPickups } from "../shared/bsp/PickupTable";
+import type { ItemSolids } from "../shared/items/ItemPhysics";
 import { landMapPickups } from "../shared/items/ItemThrow";
 
 export interface BspData {
@@ -27,6 +29,8 @@ export interface BspData {
   teamSpawnPoints: Map<string, SpawnVec3[]>;
   /** Authoritative pickup table (weapons/armor/health) shared with the client. */
   pickups: PickupEntry[];
+  /** The map's solids as Havok shapes, for weapons thrown on it; null when Havok did not load. */
+  itemSolids: ItemSolids | null;
   /** Trigger volumes (teleporters/jumppads) — shared TriggerTable, same ids as the client. */
   triggers: TriggerVolume[];
   /** PVS data for server-side network visibility culling */
@@ -92,7 +96,8 @@ export async function loadBspCollision(mapName: string, gamePath = "./game"): Pr
   // Extract the authoritative pickup table (weapons/armor/health) — the shared
   // extractor guarantees ids match the client — with every item landed where
   // the server trigger and client visual belong (except suspended items).
-  const pickups = landMapPickups(extractPickups(bsp.entities), collision);
+  const itemSolids = await createItemSolids(collision);
+  const pickups = landMapPickups(extractPickups(bsp.entities), collision, itemSolids);
   console.log(`[Map] Found ${pickups.length} tracked pickups (weapon/armor/health)`);
 
   // Extract trigger volumes (teleporters + jumppads) via the shared TriggerTable.
@@ -121,6 +126,7 @@ export async function loadBspCollision(mapName: string, gamePath = "./game"): Pr
     spawnPoints,
     teamSpawnPoints,
     pickups,
+    itemSolids,
     triggers,
     pvs,
     entities: bsp.entities,

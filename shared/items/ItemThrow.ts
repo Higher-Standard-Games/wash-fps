@@ -1,28 +1,33 @@
 /**
- * ItemThrow — the throw every loose item uses.
+ * ItemThrow — where loose items come to rest.
  *
- * A dropped weapon and a map-spawned weapon are both a small box given a
- * velocity and stepped through the shared collision world until it comes to
- * rest. The server steps drops live. Map items come to rest when a map loads —
- * weapons thrown, everything else dropped straight down — identically on the
- * server, the client and in bot map knowledge: all of them run this code
- * against the same SharedCollisionWorld over the same BSP, so an item's resting
- * spot — and with it the pickup trigger and bot item goals — agrees everywhere
- * without being replicated.
+ * Map items come to rest when a map loads, identically on the server, the
+ * client and in bot map knowledge, so an item's resting spot — and with it the
+ * pickup trigger and bot item goals — agrees everywhere without being
+ * replicated. Weapons are tossed as Havok bodies (ItemPhysics) over the map's
+ * solids and lie where they land; everything else drops straight down as a
+ * small box swept through the shared collision world. Without Havok solids a
+ * weapon takes the small box too, and a dropped weapon on a server without
+ * them is stepped the same way.
  */
 
 import type { AABB, CollisionWorld } from "../../../../shared/collision/CollisionWorld";
 import type { Vec3 } from "../../../../shared/server/simulation/types";
 import type { PickupEntry } from "../bsp/PickupTable";
+import {
+  ITEM_GRAVITY,
+  ITEM_STEP_SECONDS,
+  type ItemSolids,
+  type ItemThrowStart,
+  landItem,
+  type Quat,
+} from "./ItemPhysics";
+import { weaponBox } from "./WeaponBoxes";
 
-/** Gravity on a thrown item (units/s²). */
-export const ITEM_GRAVITY = 800;
+export { ITEM_GRAVITY, ITEM_STEP_SECONDS };
 
 /** Collision box of a thrown item. */
 export const ITEM_BOUNDS: AABB = { min: { x: -4, y: -4, z: -4 }, max: { x: 4, y: 4, z: 4 } };
-
-/** Simulation step items are thrown at: the server's base tick. */
-export const ITEM_STEP_SECONDS = 1 / 125;
 
 /** Horizontal velocity kept per grounded step. */
 const GROUND_FRICTION = 0.82;
@@ -122,6 +127,48 @@ export function mapWeaponTossVelocity(pickupId: number): Vec3 {
   return { x: Math.cos(angle) * spread, y: MAP_TOSS_UP, z: Math.sin(angle) * spread };
 }
 
+/** Fractional part of `id × k`: a draw in [0, 1) from a pickup id. */
+function draw(id: number, k: number): number {
+  const v = (id + 1) * k;
+  return v - Math.floor(v);
+}
+
+/** A unit direction in the horizontal plane from `u` in [-1, 1], without trigonometry. */
+function flatDirection(u: number): { x: number; z: number } {
+  const d = 1 + u * u;
+  return { x: (1 - u * u) / d, z: (2 * u) / d };
+}
+
+/** Lift of a map weapon's start above its authored origin, clear of the floor (units). */
+const MAP_TOSS_LIFT = 16;
+/** Spin a map weapon is tossed with, at most, about each axis (rad/s). */
+const MAP_TOSS_SPIN = 5;
+
+/**
+ * A map weapon's spawn toss as a Havok throw, derived from its pickup id: a
+ * pop up with a little scatter, a heading and a tumble. Built from arithmetic
+ * alone — no trigonometry, whose last bit may differ between JavaScript
+ * engines — so the server, every browser and the bots throw it the same way.
+ */
+export function mapWeaponThrow(pickupId: number, weaponId: string, origin: Vec3): ItemThrowStart {
+  // Half-angle heading: (0, s, 0, c) with c² + s² = 1 for any u, a whole turn as u runs -∞..∞
+  const heading = flatDirection(draw(pickupId, 0.618034) * 2 - 1);
+  const rotation: Quat = { x: 0, y: heading.z, z: 0, w: heading.x };
+  const toss = flatDirection(draw(pickupId, 0.414214) * 2 - 1);
+  const spread = MAP_TOSS_SPREAD * (0.35 + draw(pickupId, 0.732051) * 0.65);
+  const sign = draw(pickupId, 0.302776) < 0.5 ? -1 : 1;
+  return {
+    box: weaponBox(weaponId),
+    pose: { position: { x: origin.x, y: origin.y + MAP_TOSS_LIFT, z: origin.z }, rotation },
+    velocity: { x: toss.x * spread * sign, y: MAP_TOSS_UP, z: toss.z * spread * sign },
+    spin: {
+      x: (draw(pickupId, 0.236068) * 2 - 1) * MAP_TOSS_SPIN,
+      y: (draw(pickupId, 0.645751) * 2 - 1) * MAP_TOSS_SPIN * 0.5,
+      z: (draw(pickupId, 0.162278) * 2 - 1) * MAP_TOSS_SPIN,
+    },
+  };
+}
+
 /**
  * The pickup table with every map item where it comes to rest: a weapon where
  * its spawn toss lands, anything else dropped straight onto the floor beneath
@@ -129,11 +176,24 @@ export function mapWeaponTossVelocity(pickupId: number): Vec3 {
  * drop, and a trigger left up there cannot be reached from where the item is
  * drawn. An item the map marks suspended keeps its spot, as does one that never
  * settles. Without a collision world the table is returned unchanged.
+ *
+ * With the map's Havok solids a weapon is tossed as a body the size of its
+ * model and comes to rest with a `rotation`; its `position` is then the centre
+ * of its box. One that leaves the map keeps its authored spot.
  */
-export function landMapPickups(entries: readonly PickupEntry[], collision: CollisionWorld | null): PickupEntry[] {
+export function landMapPickups(
+  entries: readonly PickupEntry[],
+  collision: CollisionWorld | null,
+  solids: ItemSolids | null = null,
+): PickupEntry[] {
   return entries.map((entry) => {
     if (!collision) return entry;
     if (entry.type !== "weapon" && entry.suspended) return entry;
+    if (entry.type === "weapon" && solids) {
+      const rest = landItem(solids, mapWeaponThrow(entry.id, entry.kind, entry.position));
+      if (rest.position.y < solids.lowestY) return entry;
+      return { ...entry, position: rest.position, rotation: rest.rotation };
+    }
     const velocity = entry.type === "weapon" ? mapWeaponTossVelocity(entry.id) : { x: 0, y: 0, z: 0 };
     const rest = landThrownItem(entry.position, velocity, collision);
     return rest ? { ...entry, position: rest } : entry;

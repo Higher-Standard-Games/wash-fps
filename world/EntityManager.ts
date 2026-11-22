@@ -11,6 +11,7 @@ import {
   type EntityHandlerResult,
 } from "../../../engine/core/EntityHandlerRegistry";
 import { getCollisionManager } from "../../../engine/physics/CollisionManager";
+import { PhysicsSystem } from "../../../engine/physics/PhysicsSystem";
 import { SweepBackendAdapter } from "../../../engine/physics/SweepBackendAdapter";
 import type { Pickup } from "../../../engine/world/Pickup";
 import type { PickupVisualFactory } from "../../../engine/world/PickupVisual";
@@ -19,11 +20,38 @@ import type { EntityDef } from "../../../shared/entities/EntityDef";
 import { EntityRegistry } from "../../../shared/entities/EntityRegistry";
 import { EntityType } from "../../../shared/entities/EntityType";
 import { extractPickups, type PickupEntry } from "../shared/bsp/PickupTable";
+import { ItemSolids, rotateVec } from "../shared/items/ItemPhysics";
 import { landMapPickups } from "../shared/items/ItemThrow";
+import { weaponBox } from "../shared/items/WeaponBoxes";
 
 /** A map weapon's resting yaw, from its pickup id, so a rack of them does not read as identical props. */
 function mapWeaponYaw(pickupId: number): number {
   return (pickupId * 2.399963) % (Math.PI * 2);
+}
+
+/** A landed weapon drawn as it lies: its rotation, and its model's origin off its box centre. */
+function weaponRestPose(entry: PickupEntry | undefined) {
+  if (!entry?.rotation) return undefined;
+  const offset = rotateVec(entry.rotation, weaponBox(entry.kind).centre);
+  return { rotation: entry.rotation, modelOffset: { x: -offset.x, y: -offset.y, z: -offset.z } };
+}
+
+/**
+ * The map's solids for Havok, built while the map's pickups land and released
+ * after: map weapons come to rest as the server's do. Null without Havok.
+ */
+function landingSolids(world: SharedCollisionWorld): ItemSolids | null {
+  const havok = PhysicsSystem.getInstance().getHavok();
+  if (!havok) {
+    console.warn("[EntityManager] Havok is not loaded: map weapons may not lie where the server has them");
+    return null;
+  }
+  try {
+    return new ItemSolids(havok, world.solidGeometry());
+  } catch (error) {
+    console.warn("[EntityManager] Map weapons land without Havok:", error);
+    return null;
+  }
 }
 
 /** Pickup categories the client spawns visuals for (mirrors shared PickupType). */
@@ -98,14 +126,20 @@ export class EntityManager {
   private readonly rebuildPickupTable = (entities: EntityData[]) => {
     this.pickupTable = extractPickups(entities);
     const sweep = getCollisionManager().getSweepBackend();
-    if (!sweep) {
-      console.warn("[EntityManager] Collision is not ready: map pickups may not match server landing positions");
-    }
     // Without collision there is no landing to speak of. Non-suspended pickups
     // retain the legacy client floor probe as a fallback.
-    this.landedPickups = sweep
-      ? landMapPickups(this.pickupTable, new SharedCollisionWorld(new SweepBackendAdapter(sweep)))
-      : [];
+    if (!sweep) {
+      console.warn("[EntityManager] Collision is not ready: map pickups may not match server landing positions");
+      this.landedPickups = [];
+      return;
+    }
+    const world = new SharedCollisionWorld(new SweepBackendAdapter(sweep));
+    const solids = landingSolids(world);
+    try {
+      this.landedPickups = landMapPickups(this.pickupTable, world, solids);
+    } finally {
+      solids?.dispose();
+    }
   };
 
   private constructor() {}
@@ -275,7 +309,8 @@ export class EntityManager {
     // server trigger and bot goal. A second client raycast can hit visual surfaces
     // below a bridge and move the model away from its authoritative trigger.
     // Suspended non-weapons keep their authored origin even without collision.
-    const landed = this.landedPickups.find((e) => e.id === pickupId)?.position;
+    const landedEntry = this.landedPickups.find((e) => e.id === pickupId);
+    const landed = landedEntry?.position;
     const placed = landed ?? (type !== "weapon" && pickupEntry?.suspended ? pickupEntry.position : undefined);
     const spawnAt = placed ? new Vector3(placed.x, placed.y, placed.z) : position;
 
@@ -292,6 +327,7 @@ export class EntityManager {
       pickupId,
       visualFactory,
       yaw: type === "weapon" ? mapWeaponYaw(pickupId) : undefined,
+      restPose: type === "weapon" ? weaponRestPose(landedEntry) : undefined,
       landedOnFloor: placed !== undefined,
       // Item models float and turn like classic Quake items; a weapon lies still
       bobbing: type !== "weapon",

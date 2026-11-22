@@ -92,6 +92,11 @@ export interface PickupEntry {
   amount?: number;
   /** Position in the game's Y-up coordinate system. */
   position: { x: number; y: number; z: number };
+  /**
+   * How a landed weapon lies, as a quaternion; `position` is then the centre
+   * of its box. Absent for items that are not thrown, and before landing.
+   */
+  rotation?: { x: number; y: number; z: number; w: number };
   /** Spawnflag 1: the map wants the item to hang where it is put, not drop to the floor. */
   suspended?: true;
   /** The map's gametype keys, when it has any: which modes the item is in (see spawnsIn). */

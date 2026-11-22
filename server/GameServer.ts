@@ -40,6 +40,7 @@ import { botLoadout, describeLoadout, parseLoadout } from "../../../shared/serve
 import { sanitizeCommand } from "../../../shared/server/simulation/InputSanitizer";
 import { toClientKey } from "../ClientEntityKey";
 import { type PickupEntry, spawnsIn } from "../shared/bsp/PickupTable";
+import type { ItemSolids } from "../shared/items/ItemPhysics";
 import { PlayerLooks } from "../shared/players/PlayerLook";
 import { cleanClientText, nextAckedTick, rateLimited } from "./AuthorityGuards";
 // Bot names
@@ -684,6 +685,15 @@ export class GameServer {
     this.gametypeController.setCollisionWorld(collision);
     this.lagCompensation.setCollisionWorld(collision);
     debugLog("setup", () => `[GameServer] Collision world configured`);
+  }
+
+  /**
+   * The map's solids for Havok: dropped weapons fly, tumble and lie as rigid
+   * bodies, their pose replicated. Without them a drop is stepped as a small
+   * box through the collision world and has no orientation.
+   */
+  setItemSolids(solids: ItemSolids | null): void {
+    this.droppedWeaponSystem.setItemSolids(solids);
   }
 
   /** Note when a snapshot left, so the ack for it can be timed. */
