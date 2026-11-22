@@ -10,7 +10,7 @@
 #
 # Usage:
 #   deploy.sh [--force] [SURFACE...]
-# Surfaces: site engine-docs fps-docs game studio client itch  (default: all)
+# Surfaces: site engine-docs fps-docs shagger-docs game studio client itch  (default: all)
 #
 #   studio      higherstandardgames/dist -> releases/studio (higherstandardgames.com)
 #   site        washoi-net/dist            -> releases/site     (washoi.net)
@@ -74,7 +74,7 @@ TARGETS=()
 for a in "$@"; do
   case "$a" in
     --force) FORCE=1 ;;
-    site|engine-docs|fps-docs|game|studio|client|itch|all) TARGETS+=("$a") ;;
+    site|engine-docs|fps-docs|shagger-docs|game|studio|client|itch|all) TARGETS+=("$a") ;;
     *) die "unknown argument: $a" ;;
   esac
 done
@@ -154,13 +154,17 @@ deploy_site() {
 # game's own soundtrack package, served as is (a .pk3 is a zip). Copied from
 # the published game data, so it follows game releases. Written atomically and
 # only when it changed.
+# The soundtrack downloads on /download: each game pk3 served as a zip.
 publish_soundtrack() {
-  local src="$RELEASES/game/data/washoi_soundtrack.pk3" dir="$RELEASES/site/soundtrack"
-  [[ -f "$src" ]] || { log "soundtrack: $src missing; skipped"; return 0; }
+  local dir="$RELEASES/site/soundtrack" pair src out
   mkdir -p "$dir"
-  cmp -s "$src" "$dir/ost.zip" && return 0
-  log "publish soundtrack -> $dir/ost.zip"
-  cp "$src" "$dir/.ost.zip.tmp" && chmod 0644 "$dir/.ost.zip.tmp" && mv -f "$dir/.ost.zip.tmp" "$dir/ost.zip"
+  for pair in washoi_soundtrack.pk3:ost.zip washoi_campaign_soundtrack.pk3:campaign.zip; do
+    src="$RELEASES/game/data/${pair%%:*}" out="$dir/${pair##*:}"
+    [[ -f "$src" ]] || { log "soundtrack: $src missing; skipped"; continue; }
+    cmp -s "$src" "$out" && continue
+    log "publish soundtrack -> $out"
+    cp "$src" "$out.tmp" && chmod 0644 "$out.tmp" && mv -f "$out.tmp" "$out"
+  done
 }
 
 # Engine main selects a matching engine/game pair, fetched independently.
@@ -184,6 +188,20 @@ deploy_engine_docs() {
   # The manual is its own root; typedoc output is a subpath of it.
   publish "$d/docs/api/" "$RELEASES/docs/api/"
   mark engine-docs "$cur"; DEPLOYED=1
+}
+
+# The SHAGGER manual (Higher-Standard-Games/shagger, docs/manual, VitePress),
+# served at shagger.shag.dev. Built from shagger main.
+deploy_shagger_docs() {
+  local d="$REPOS/shagger"
+  prepare "$d"
+  local cur; cur="$(git -C "$d" rev-parse HEAD)"
+  changed shagger-docs "$cur" || { log "shagger-docs unchanged"; return; }
+  ensure_deps "$d" no-scripts
+  log "build SHAGGER manual"
+  ( cd "$d" && npm run docs:build )
+  publish "$d/dist-docs/" "$RELEASES/shagger/"
+  mark shagger-docs "$cur"; DEPLOYED=1
 }
 
 deploy_fps_docs() {
@@ -278,6 +296,7 @@ want client      && deploy_client
 want site        && deploy_site
 want engine-docs && deploy_engine_docs
 want fps-docs    && deploy_fps_docs
+want shagger-docs && deploy_shagger_docs
 want game        && deploy_game
 want studio      && deploy_studio
 want itch        && deploy_itch
