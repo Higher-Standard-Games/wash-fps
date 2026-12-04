@@ -27,6 +27,7 @@ import { DemoService } from "../DemoService";
 import { DemoViewer } from "../DemoViewer";
 import { DemoViewerHUD } from "../DemoViewerHUD";
 import { reelTitle } from "../ReelCards";
+import { loadReelLogo } from "../ReelLogo";
 import { TeleportEffect } from "../TeleportEffect";
 import { type CampaignIntro, loadCampaignIntro } from "./CampaignIntro";
 import { assertAudioAgreement, assertAudioMovieRates } from "./ExportAudioAgreement";
@@ -35,7 +36,7 @@ import { ExportAudioCapture } from "./ExportAudioCapture";
 import { type MatchMusic, mixExportAudio, streamExportAudio } from "./ExportAudioMixer";
 import { type PreparedExportMusic, prepareExportMusic, prepareMatchMusic } from "./ExportMusic";
 import type { ExportMusicSelection } from "./ExportMusicSelection";
-import { drawReelOverlay } from "./ExportOverlay";
+import { drawReelFrame, drawReelOverlay } from "./ExportOverlay";
 import { ExportSceneReadiness } from "./ExportSceneReadiness";
 import { HudFrameCapture } from "./HudFrameCapture";
 import {
@@ -289,6 +290,7 @@ export async function renderDemoMovie(
         Promise.all([document.fonts.load("700 52px Orbitron"), document.fonts.load("500 30px Rajdhani")]),
         signal,
       );
+      const logo = await abortable(loadReelLogo(), signal);
       engine.setSize(320, 180);
       const bindAudio = () => {
         const player = service.activeCinematicPlayer!;
@@ -299,6 +301,8 @@ export async function renderDemoMovie(
       bindAudio();
       let warmed = -1;
       const leadIns = new Map<number, number>();
+      // How muffled the game's sound is each frame: the reel's two ends
+      const muffles: number[] = [];
       const schedule = await collectReelMovieSchedule(async (dt, index) => {
         capture!.setTime(index / MOVIE_FPS, viewer.getSpeed());
         clock.deltaMs = dt;
@@ -306,7 +310,8 @@ export async function renderDemoMovie(
         effectClock.nowMs = clock.nowMs;
         service.updatePlaybackFrame(dt);
         const frame = reelFrame();
-        if (!frame.title && !frame.ended && frame.segment !== warmed) {
+        // The first shot is warmed at the opening, whose run-up runs on into it
+        if (!frame.ended && frame.segment !== warmed) {
           capture!.cut(index / MOVIE_FPS, frame.segment);
           leadIns.set(frame.segment, await preroll());
           warmed = frame.segment;
@@ -316,6 +321,7 @@ export async function renderDemoMovie(
         engine!.beginFrame();
         await readiness!.render(signal);
         sampleListener();
+        muffles.push(service.activeCinematicPlayer?.getBrand()?.muffle ?? 0);
         engine!.endFrame();
         if (index % 60 === 0) progress("Preparing the exact reel timeline", index);
         return reelFrame();
@@ -329,6 +335,7 @@ export async function renderDemoMovie(
         (path, settings) => soundBuffers!.get(path, settings),
         signal,
         preparedMusic,
+        muffles,
       );
       preparedMusic = undefined;
       service.stopAll();
@@ -359,7 +366,7 @@ export async function renderDemoMovie(
         effectClock.nowMs = clock.nowMs;
         service.updatePlaybackFrame(clock.deltaMs);
         const state = reelFrame();
-        if (!state.title && !state.ended && state.segment !== warmed) {
+        if (!state.ended && state.segment !== warmed) {
           capture!.cut(frame.index / MOVIE_FPS, state.segment);
           const leadIn = leadIns.get(state.segment);
           if (leadIn === undefined) throw new Error("The frozen shot has no preparation schedule");
@@ -375,8 +382,8 @@ export async function renderDemoMovie(
         const missing = service.getUnresolvedPlaybackProjectiles();
         if (!state.title && !state.ended && missing.length)
           throw new Error(`A movie frame is missing projectile spawn data: ${missing.join(", ")}`);
-        composed.drawImage(renderer.canvas, 0, 0, canvas.width, canvas.height);
-        drawReelOverlay(composed, service.activeCinematicPlayer!, recipe);
+        drawReelFrame(composed, renderer.canvas, service.activeCinematicPlayer!);
+        drawReelOverlay(composed, service.activeCinematicPlayer!, logo);
         engine!.endFrame();
         await activeWriter.add(frame);
         progress("Rendering highlight video", frame.index + 1, schedule.length);

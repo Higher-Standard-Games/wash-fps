@@ -49,9 +49,8 @@ the game's render path, including player models, weapon view and effects. Choose
 a player from the **POV** controls to follow their first-person view. The game
 HUD follows their recorded health, armor, ammo, frag count and match state.
 
-A demo opens with the players' names over its first three seconds of play, as
-a highlight reel's title card shows them, and they fade as the match gets
-going. At the last frame the picture fades to black under an end card: the
+A demo opens with the players' names over its first three seconds of play, and
+they fade as the match gets going. At the last frame the picture fades to black under an end card: the
 winner, read from the final scores, and the demo's frags and length. For a team
 match it also names the top fragger. **Replay** watches it again from the start
 and **Exit** leaves playback. The recording stops as the post-game begins, before
@@ -99,8 +98,8 @@ or starting a live match also cancels the old playback.
 
 Cinematic playback uses the same control bar, with **previous / next shot**
 buttons instead of manual POV selection and playback speed. Its timeline skips
-to a shot in the reel. A reel opens on a title card and closes on an end card;
-see [Demo Cinematic Mode](../tools/demo-cinematic.md#title-and-end-cards). It can cut between first-person action, free-camera views
+to a shot in the reel. A reel opens and closes on the game's logo over its
+blurred picture; see [Demo Cinematic Mode](../tools/demo-cinematic.md#opening-and-closing). It can cut between first-person action, free-camera views
 and slow-motion replays; the game HUD appears only for first-person shots.
 
 The analyser runs as `DemoService.analyzeLoadedDemo()` and outputs a list of timestamped highlights with scores. `demoplay analyze` prints this list without starting playback — useful for debugging the heuristics.
@@ -163,7 +162,7 @@ locally in your browser.
 
 Choose a 1, 2 or 3 minute highlight target, then **Generate video**. The same
 source-length limits as preview apply: at least 3, 6 or 9 minutes respectively.
-The finished movie includes title, shot and closing cards, so its exact length
+The finished movie includes the opening and closing over the logo, so its exact length
 can differ from the target. Output is 1920×1080 at 60 FPS, SDR H.264 video and
 48 kHz stereo AAC audio in MP4. A highlight reel leaves out chat and the gameplay HUD; a [full match](#full-match) keeps them.
 

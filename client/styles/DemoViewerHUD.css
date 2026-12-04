@@ -739,3 +739,21 @@ body.dvh-clean .dvh-end.is-shown {
     display: none;
   }
 }
+
+/* A reel's two ends: the picture blurred under the game's logo; part of the picture, over the veil */
+.dvh-brand {
+  position: fixed;
+  inset: 0;
+  z-index: 9991;
+  display: none;
+  pointer-events: none;
+}
+
+.dvh-brand-logo {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  height: auto;
+  filter: drop-shadow(0 0.6vh 1.6vh rgba(0, 0, 0, 0.55));
+  will-change: transform, opacity;
+}

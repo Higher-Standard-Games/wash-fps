@@ -10,11 +10,14 @@
  * thin strip along the bottom, for recording a reel.
  */
 
+import { resolvePublicUrl } from "../../../engine/core/PublicUrls";
 import { createRaisedKey, injectRaisedKeyStyles, setRaisedKeyText } from "../../../engine/ui/components/RaisedKey";
 import { UIStyles } from "../../../engine/ui/UIStyles";
+import type { ReelBrand } from "./CinematicDemoPlayer";
 import type { DemoViewerInfo } from "./DemoViewer";
 import type { EndCard, ReelTitle } from "./ReelCards";
 import { drawReelEffects, hasReelEffects, type ReelEffects } from "./ReelEffects";
+import { REEL_BLUR_PX, REEL_LOGO_URL, reelLogoPose, reelLogoSize } from "./ReelLogo";
 import demoViewerHudCss from "./styles/DemoViewerHUD.css?raw";
 
 /** How long the controls stay up after the mouse or a key last moved. */
@@ -100,6 +103,10 @@ export class DemoViewerHUD {
   /** A reel's comic effects over the picture, under the veil: speed lines, freeze frames, frag counters. */
   private effects: HTMLCanvasElement | null = null;
   private effectsShown = false;
+  /** A reel's two ends: the picture blurred under the game's logo. */
+  private brand: HTMLDivElement | null = null;
+  private brandLogo: HTMLImageElement | null = null;
+  private brandShown = false;
   /** A finished reel's way on: watch it again, or back to the demos. */
   private endKeys: HTMLDivElement | null = null;
   /** How the match went, over the end keys. */
@@ -219,6 +226,16 @@ export class DemoViewerHUD {
     this.effects.className = "dvh-effects";
     this.effects.setAttribute("aria-hidden", "true");
 
+    this.brand = el("div", "dvh-brand");
+    this.brand.setAttribute("aria-hidden", "true");
+    this.brandLogo = document.createElement("img");
+    this.brandLogo.className = "dvh-brand-logo";
+    this.brandLogo.alt = "";
+    this.brandLogo.src = resolvePublicUrl(REEL_LOGO_URL);
+    // Media that may not be installed: the blur stands alone without it
+    this.brandLogo.addEventListener("error", () => this.brandLogo?.remove(), { once: true });
+    this.brand.append(this.brandLogo);
+
     this.titleCard = el("div", "dvh-title");
     this.titleCard.id = "demo-viewer-title";
     this.titleCard.setAttribute("aria-live", "polite");
@@ -239,13 +256,21 @@ export class DemoViewerHUD {
     if (this.options.movie) {
       this.titleCard.classList.add("is-over-play");
       this.endKeys.classList.add("is-movie");
-      document.body.append(this.effects, this.veil, this.titleCard, this.endKeys);
+      document.body.append(this.effects, this.veil, this.brand, this.titleCard, this.endKeys);
       return;
     }
     this.endKeys.append(keys);
     this.setGameHudVisible(true);
     this.setupEvents();
-    document.body.append(this.effects, this.veil, this.titleCard, this.container, this.exitPlate, this.endKeys);
+    document.body.append(
+      this.effects,
+      this.veil,
+      this.brand,
+      this.titleCard,
+      this.container,
+      this.exitPlate,
+      this.endKeys,
+    );
   }
 
   private setupEvents(): void {
@@ -437,6 +462,37 @@ export class DemoViewerHUD {
     this.veil.classList.toggle("is-white", color === "white");
   }
 
+  /**
+   * Blur the picture and show the game's logo over it, as a reel's two ends
+   * have them; none clears both. The video export draws the same from
+   * `ReelLogo`.
+   */
+  setBrand(brand: ReelBrand | null): void {
+    const layer = this.brand;
+    if (!layer) return;
+    if (!brand) {
+      if (!this.brandShown) return;
+      this.brandShown = false;
+      layer.style.display = "none";
+      return;
+    }
+    this.brandShown = true;
+    layer.style.display = "block";
+    const blur = REEL_BLUR_PX * (window.innerHeight / 1080) * brand.blur;
+    layer.style.setProperty("backdrop-filter", `blur(${blur.toFixed(2)}px)`);
+    const logo = this.brandLogo;
+    if (!logo) return;
+    const pose = reelLogoPose(brand);
+    const size = reelLogoSize(
+      window.innerWidth,
+      window.innerHeight,
+      logo.naturalWidth && logo.naturalHeight ? logo.naturalWidth / logo.naturalHeight : 2,
+    );
+    logo.style.width = `${size.width}px`;
+    logo.style.opacity = String(pose.opacity);
+    logo.style.transform = `translate(-50%, -50%) rotate(${pose.rotateDeg}deg) skewX(${pose.skewDeg}deg) scale(${pose.scale})`;
+  }
+
   /** Draw a reel's comic effects over the picture; none clears them. */
   setEffects(effects: ReelEffects | null): void {
     const canvas = this.effects;
@@ -596,6 +652,9 @@ export class DemoViewerHUD {
     this.veil = null;
     this.effects?.remove();
     this.effects = null;
+    this.brand?.remove();
+    this.brand = null;
+    this.brandLogo = null;
     this.endKeys?.remove();
     this.endKeys = null;
     this.endCard = null;

@@ -17,20 +17,20 @@ previous/next shot controls; the counter numbers the highlights. **HUD** toggles
 (no overlays, chat or pointer) for recording.
 **Escape** or the gold exit plate leaves playback. When a reel ends, **Replay** plays it again and **Exit** goes back to the demos. See [Demos](../multiplayer/demos.md#keys) for every key.
 
-## Title and end cards
+## Opening and closing
 
-A reel fades in on a **title card** held for a few seconds over black: who
-played against whom, cut like the scoreboard.
+A reel opens on the game's logo, large, over the first shot's run-up: the
+footage from just before the first shot plays blurred, and the game's sound
+muffled, under the logo for a few seconds. Logo, blur and muffle then clear
+together, and the run-up carries straight on into the shot. The last shot
+closes the same way in reverse: over its final two seconds the picture blurs,
+the sound muffles and the logo comes back, and it stays there once the reel has
+ended. The logo breathes and leans a little while it is up. Replay plays the
+opening again.
 
-- **Teams:** each team's plate over all its players, Udon against Soba.
-- **Duel:** the two players' names on gold plates, one against the other.
-- **Free for all:** everyone, up to eight names and a count of the rest.
-
-When the reel has faded out, an **end card** sits above the Replay and Exit keys:
-the match's **top fragger** with their frags, the reel's **best moment** and who
-made it, and how many highlights and trick jumps the reel held. Both cards stay
-up in the clean view, so they are part of a recording; Replay shows the title
-card again.
+There are no title or end cards over a reel. The opening and closing are part
+of the picture, so they stay in the clean view and in an exported video. When
+the logo is not installed, the two ends are the blurred picture alone.
 
 ## How a reel is made
 
@@ -68,7 +68,7 @@ Each transition means one thing, so a viewer learns to read them:
 | Crossfade | The same moment from another angle (the ending orbit) |
 | Fade to black | The scene is over |
 
-Each scene ends with a fade to black, a white flash or a crossfade into the next one, picked from the highlight itself, so the same demo always cuts the same way. About one cut in three between scenes, never two running, comes in on **speed lines** instead: the reel's best frag scenes first, then movement clips. The reel always fades in from black and out to black over a full second, so a recording of it starts and ends clean.
+Each scene ends with a fade to black, a white flash or a crossfade into the next one, picked from the highlight itself, so the same demo always cuts the same way. About one cut in three between scenes, never two running, comes in on **speed lines** instead: the reel's best frag scenes first, then movement clips. The reel opens and closes on its logo instead (see [Opening and closing](#opening-and-closing)).
 
 ### Freeze frames
 
@@ -145,4 +145,4 @@ A zoom's field of view stays with its own shot; the next shot, and the free came
 ## Tips
 
 - **Reel too short or empty?** Run `demoplay analyze` first. A demo of two idle players can have few highlights, and a longer reel cannot invent more.
-- **Exporting.** **Export video** (or `videoexport`) renders the reel to an MP4; see [Video export](../multiplayer/demos.md#video-export). With a song chosen, the cuts between scenes land on its beats. To capture the viewer with a screen recorder instead, press **H** first for the clean view: the recording then starts and ends on black, with the title and end cards and no pointer.
+- **Exporting.** **Export video** (or `videoexport`) renders the reel to an MP4; see [Video export](../multiplayer/demos.md#video-export). With a song chosen, the cuts between scenes land on its beats. To capture the viewer with a screen recorder instead, press **H** first for the clean view: the recording then starts and ends on the logo, with no pointer.

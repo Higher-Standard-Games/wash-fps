@@ -630,12 +630,18 @@ describe("CinematicDemoPlayer", () => {
     shot.transitionOut = "cut";
     shot.speedKeyframes = undefined;
     viewer.getInfo.mockReturnValue({ ...viewer.getInfo(), playheadTick: shot.startTick });
-    // The reel opens out of black over a full second
+    // The first shot comes in from the opening's blur, not from black
+    expect(player.getVeil()).toEqual({ color: "black", opacity: 0 });
+    // A later shot fades in from black over its transition
+    const next = reel.segments[1];
+    next.transitionIn = "fade_to_black";
+    next.transitionDurationMs = 400;
+    player.skipToSegment(1);
+    viewer.getInfo.mockReturnValue({ ...viewer.getInfo(), playheadTick: next.startTick });
     expect(player.getVeil()).toEqual({ color: "black", opacity: 1 });
-    player.update(500);
+    player.update(200);
     expect(player.getVeil().opacity).toBeCloseTo(0.5);
-    player.update(500);
-    expect(player.getVeil().opacity).toBe(0);
+    player.skipToSegment(0);
     // The flash rises over the shot's last moments, into the replay after it.
     shot.transitionOut = "white_flash";
     viewer.getInfo.mockReturnValue({ ...viewer.getInfo(), playheadTick: shot.endTick - 0.001 });
@@ -643,7 +649,7 @@ describe("CinematicDemoPlayer", () => {
     expect(player.getVeil().opacity).toBeGreaterThan(0.8);
   });
 
-  it("closes the reel into black over a full second, and stays black once it ends", async () => {
+  it("closes the reel on its logo: the last shot blurs out under it, and stays there once it ends", async () => {
     await player.loadAndPlay(new Uint8Array(8), 2);
     const reel = (player as unknown as { reel: import("../../../../shared/demo/SequenceBuilder").CinematicReel }).reel;
     const last = reel.segments.at(-1)!;
@@ -651,15 +657,18 @@ describe("CinematicDemoPlayer", () => {
     last.freeze = undefined;
     player.skipToSegment(last.segmentIndex);
     player.update(2000);
-    // Half a second of footage left, at the shot's own speed
+    // Half a second of footage left, at the shot's own speed: mostly blurred, no black
     const halfSecond = (0.5 * 60 * last.playbackSpeed) / 1;
     viewer.getInfo.mockReturnValue({ ...viewer.getInfo(), playheadTick: last.endTick - halfSecond });
-    expect(player.getVeil().opacity).toBeGreaterThan(0.3);
-    expect(player.getVeil().opacity).toBeLessThan(0.7);
+    expect(player.getVeil().opacity).toBe(0);
+    const closing = player.getBrand()!;
+    expect(closing.blur).toBeGreaterThan(0.5);
+    expect(closing.blur).toBeLessThan(1);
     viewer.getInfo.mockReturnValue({ ...viewer.getInfo(), playheadTick: last.endTick });
     player.update(16);
     expect(player.getReelInfo().state).toBe("ended");
-    expect(player.getVeil()).toEqual({ color: "black", opacity: 1 });
+    expect(player.getVeil()).toEqual({ color: "black", opacity: 0 });
+    expect(player.getBrand()).toMatchObject({ blur: 1, logo: 1, muffle: 1 });
   });
 
   it("replays a finished reel from its first shot", async () => {
@@ -678,10 +687,11 @@ describe("CinematicDemoPlayer", () => {
     expect(viewer.seekToTick).toHaveBeenCalledWith(reel.segments[0].startTick);
     expect(player.getReelInfo().currentSegment).toBe(0);
     expect(states).toEqual(["ended", "playing"]);
-    expect(player.getVeil()).toEqual({ color: "black", opacity: 1 });
+    // The first shot opens out of the logo's blur, not out of black
+    expect(player.getVeil()).not.toEqual({ color: "black", opacity: 1 });
   });
 
-  it("holds on black under the title card before the first shot, and again on a replay", async () => {
+  it("opens on the first shot's run-up under the logo and blur, clearing into the shot, and again on a replay", async () => {
     player = new CinematicDemoPlayer(
       viewer as unknown as import("../DemoViewer").DemoViewer,
       cameraSystem as unknown as import("../../../../engine/camera/CameraSystem").CameraSystem,
@@ -689,20 +699,27 @@ describe("CinematicDemoPlayer", () => {
       { titleHoldMs: 2000 },
     );
     await player.loadAndPlay(new Uint8Array(8), 2);
+    const reel = (player as unknown as { reel: import("../../../../shared/demo/SequenceBuilder").CinematicReel }).reel!;
+    const first = reel.segments[0];
     expect(player.isShowingTitle()).toBe(true);
-    expect(player.getVeil()).toEqual({ color: "black", opacity: 1 });
-    expect(viewer.pause).toHaveBeenCalled();
-    expect(player.getTitle()?.sides.length).toBeGreaterThan(0);
+    // The run-up plays, at normal speed, from two seconds before the shot
+    expect(viewer.seekToTick).toHaveBeenLastCalledWith(Math.max(0, first.startTick - 2 * 60));
+    expect(viewer.setSpeed).toHaveBeenLastCalledWith(1);
+    expect(viewer.play).toHaveBeenCalled();
+    // No black: the logo and the blur, at full
+    expect(player.getVeil()).toEqual({ color: "black", opacity: 0 });
+    expect(player.getBrand()).toMatchObject({ blur: 1, logo: 1, muffle: 1 });
 
-    viewer.play.mockClear();
     player.update(1500);
     expect(player.isShowingTitle()).toBe(true);
-    expect(viewer.play).not.toHaveBeenCalled();
+    const clearing = player.getBrand()!;
+    expect(clearing.blur).toBeGreaterThan(0);
+    expect(clearing.blur).toBeLessThan(1);
     player.update(600);
     expect(player.isShowingTitle()).toBe(false);
-    expect(viewer.play).toHaveBeenCalled();
+    expect(player.getBrand()).toBeNull();
 
-    // Skipping on drops the hold; a replay brings it back
+    // Skipping on drops the opening; a replay brings it back
     player.replay();
     expect(player.isShowingTitle()).toBe(true);
     player.nextSegment();

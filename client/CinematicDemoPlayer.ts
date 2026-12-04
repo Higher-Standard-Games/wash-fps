@@ -37,7 +37,6 @@ import {
   SequenceBuilder,
 } from "../../../shared/demo/SequenceBuilder";
 import type { DemoViewer } from "./DemoViewer";
-import { type ReelSummary, type ReelTitle, reelSummary, reelTitle } from "./ReelCards";
 import type { ReelEffects } from "./ReelEffects";
 
 // ── Public types ──────────────────────────────────────────────────────────────
@@ -127,8 +126,26 @@ const TAG_MS = 3200;
 /** The light flash at the middle of a speed-line cut. */
 const WIPE_FLASH_PEAK = 0.3;
 
-/** How long the reel takes to fade in from black at its start and out to black at its end. */
-const REEL_FADE_MS = 1000;
+/**
+ * The reel opens on the game's logo over its first shot's run-up, blurred,
+ * and closes on it over its last shot. Logo and blur clear over the last
+ * BRAND_CLEAR_MS of the opening; at the end they come back over the last
+ * BRAND_RETURN_MS of the last shot.
+ */
+const BRAND_CLEAR_MS = 1200;
+const BRAND_RETURN_MS = 2000;
+
+/**
+ * The logo and blur over the picture at the reel's two ends, each 0 – 1.
+ * `muffle` is how far the game's sound is muffled; `ageMs` is reel time, for
+ * the logo's movement.
+ */
+export interface ReelBrand {
+  blur: number;
+  logo: number;
+  muffle: number;
+  ageMs: number;
+}
 
 /** How strongly a crossfade between two shots dips through black at its deepest. */
 const CROSSFADE_DIP = 0.6;
@@ -333,15 +350,23 @@ export class CinematicDemoPlayer {
 
     this.reelClockMs += deltaMs;
 
-    // The title card over black: the first shot waits, already in place
-    if (this.titleHoldMs > 0) {
-      this.titleHoldMs = Math.max(0, this.titleHoldMs - deltaMs);
-      if (this.titleHoldMs === 0) this.demoViewer.play();
-      return;
-    }
-
     const segment = this.reel.segments[this.currentSegmentIndex];
     if (!segment) return;
+
+    // The opening: the first shot's run-up plays under the logo, its camera
+    // already on the shot, and runs on into it. A run-up the recording cuts
+    // short waits at the shot's start.
+    if (this.titleHoldMs > 0) {
+      this.titleHoldMs = Math.max(0, this.titleHoldMs - deltaMs);
+      const playheadTick = this.demoViewer.getInfo().playheadTick;
+      if (this.titleHoldMs === 0) {
+        this.speed = plannedSpeedAt(segment, playheadTick);
+        this.demoViewer.setSpeed(this.speed);
+        this.demoViewer.play();
+      } else if (playheadTick >= segment.startTick) this.demoViewer.pause();
+      this._driveCamera(segment, playheadTick, deltaMs);
+      return;
+    }
 
     // A freeze frame: the picture holds still, the camera with it
     if (this.freezeLeftMs > 0) {
@@ -380,6 +405,11 @@ export class CinematicDemoPlayer {
         this.stampShownAt.set(stamp.tick, this.shotPlayedMs);
     }
 
+    this._driveCamera(segment, playheadTick, deltaMs);
+  }
+
+  /** Point the shot's camera for the playhead: its chase target, or its fly-by's spot and aim. */
+  private _driveCamera(segment: CinematicSegment, playheadTick: number, deltaMs: number): void {
     // ── Chase target ──────────────────────────────────────────────
     const path = this.cameraPaths[segment.segmentIndex];
     if (path?.type === "chase") this._followChaseTarget(segment);
@@ -438,37 +468,52 @@ export class CinematicDemoPlayer {
     if (this.state === "paused" || this.state === "ended") this._setState("playing");
   }
 
-  /** Play the reel again from its first shot, its title card and opening fade and all. */
+  /** Play the reel again from its first shot, its opening and all. */
   replay(): void {
     this.skipToSegment(0);
     this._holdForTitle();
   }
 
-  /** The reel is holding on black under its title card. */
+  /** The reel is in its opening, before the first shot. */
   isShowingTitle(): boolean {
     return this.titleHoldMs > 0 && this.state !== "ended";
   }
 
-  /** The opening card for this reel's demo; null before one is loaded. */
-  getTitle(): ReelTitle | null {
-    return this.header ? reelTitle(this.header) : null;
+  /**
+   * The logo and blur at the reel's two ends: over the opening, clearing as
+   * the first shot comes in, and back over the end of the last shot, staying
+   * once the reel has ended. Null in between.
+   */
+  getBrand(): ReelBrand | null {
+    const segments = this.reel?.segments ?? [];
+    let amount = 0;
+    if (this.state === "ended") amount = segments.length ? 1 : 0;
+    else if (this.titleHoldMs > 0) amount = Math.min(1, this.titleHoldMs / BRAND_CLEAR_MS);
+    else if (this.currentSegmentIndex === segments.length - 1 && segments.length) {
+      const left = Math.max(0, this._shotMsLeft(segments[this.currentSegmentIndex]));
+      amount = 1 - Math.min(1, left / BRAND_RETURN_MS);
+    }
+    if (amount <= 0) return null;
+    // Eased, so the picture sharpens quickly once it starts and the logo lingers a little
+    const eased = amount * amount * (3 - 2 * amount);
+    return { blur: eased, logo: eased, muffle: eased, ageMs: this.reelClockMs };
   }
 
-  /** The closing card for this reel; null before one is built. */
-  getSummary(): ReelSummary | null {
-    const reel = this.reel;
-    if (!reel || !this.analysis) return null;
-    return reelSummary(reel, this.analysis, (segment) => trickName(segment.highlight));
-  }
-
+  /** Start on the opening: the first shot's run-up, at normal speed, under the logo. */
   private _holdForTitle(): void {
     this.reelClockMs = 0;
     if (this.titleHoldTotalMs <= 0) return;
     this.titleHoldMs = this.titleHoldTotalMs;
-    this.demoViewer.pause();
+    const first = this.reel?.segments[0];
+    if (!first) return;
+    const runUpTicks = (this.titleHoldTotalMs / 1000) * this.tickRate;
+    this.demoViewer.seekToTick(Math.max(0, first.startTick - runUpTicks));
+    this.speed = 1;
+    this.demoViewer.setSpeed(1);
+    this.demoViewer.play();
   }
 
-  /** Reel time a shot starts at: the title card and the shots before it, each to its beat if it has one. */
+  /** Reel time a shot starts at: the opening and the shots before it, each to its beat if it has one. */
   private _shotStartMs(index: number): number {
     let at = this.titleHoldTotalMs;
     for (const segment of (this.reel?.segments ?? []).slice(0, index)) at = segment.cutAtMs ?? at + segment.durationMs;
@@ -477,7 +522,7 @@ export class CinematicDemoPlayer {
 
   /**
    * Put the cuts between scenes on the beats of the music the reel is set
-   * to (`beatsMs` in reel time, from the start of the title card), then play
+   * to (`beatsMs` in reel time, from the start of the opening), then play
    * it again from the start.
    */
   alignCutsToBeats(beatsMs: readonly number[]): void {
@@ -603,30 +648,24 @@ export class CinematicDemoPlayer {
   }
 
   /**
-   * The veil over the picture now: a shot's way in (from black at the start,
-   * a white flash into a replay, a dip through black between two players'
-   * shots) and its way out (to black at the end, the flash rising into a
-   * replay). A cut is clear.
+   * The veil over the picture now: a shot's way in (a white flash into a
+   * replay, a dip through black between two players' shots) and its way out
+   * (the flash rising into a replay). A cut is clear. The reel's two ends
+   * have the logo and blur instead (`getBrand`).
    */
   getVeil(): ReelVeil {
-    // Once the reel has ended it stays on its closing black: the index has run past its last shot
-    if (this.state === "ended") {
-      const last = this.reel?.segments.at(-1);
-      return { color: "black", opacity: last?.transitionOut === "fade_to_black" ? 1 : 0 };
-    }
+    const clear: ReelVeil = { color: "black", opacity: 0 };
+    if (this.state === "ended" || this.titleHoldMs > 0) return clear;
     const segment = this.reel?.segments[this.currentSegmentIndex];
-    if (!segment) return { color: "black", opacity: 0 };
-    if (this.titleHoldMs > 0) return { color: "black", opacity: 1 };
+    if (!segment) return clear;
     const span = Math.max(1, segment.transitionDurationMs);
-    // The reel opens out of black and closes into it over a full second, so a
-    // recording of it starts and ends clean for editing
     const first = this.currentSegmentIndex === 0;
     const last = this.currentSegmentIndex === (this.reel?.segments.length ?? 0) - 1;
-    const into = 1 - Math.min(1, this.shotPlayedMs / (first ? REEL_FADE_MS : span));
-    const msLeft = this._shotMsLeft(segment);
-    const out = 1 - Math.min(1, Math.max(0, msLeft) / (last ? REEL_FADE_MS : span));
+    // The first shot comes in from the opening's blur and the last goes out into the closing's
+    const into = first ? 0 : 1 - Math.min(1, this.shotPlayedMs / span);
+    const out = last ? 0 : 1 - Math.min(1, Math.max(0, this._shotMsLeft(segment)) / span);
 
-    let veil: ReelVeil = { color: "black", opacity: 0 };
+    let veil: ReelVeil = clear;
     const take = (color: ReelVeil["color"], opacity: number) => {
       if (opacity > veil.opacity) veil = { color, opacity };
     };

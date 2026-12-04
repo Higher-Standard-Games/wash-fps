@@ -1,4 +1,5 @@
 import type { SfxPosition } from "../../../../engine/audio/SfxSink";
+import { muffleCutoffHz } from "../ReelLogo";
 import type { PreparedExportSound } from "./ExportAudioBuffers";
 import type { ExportAudioPlan, ExportSoundCue } from "./ExportAudioCapture";
 import { ExportAudioTimeline } from "./ExportAudioTimeline";
@@ -231,9 +232,13 @@ async function renderWindow(
   to: number,
   signal: AbortSignal,
   music: MusicClip[] = [],
+  muffles: readonly number[] = [],
 ): Promise<AudioBuffer> {
   const { timeline, voices } = mix;
   const context = new OfflineAudioContext(2, Math.round((to - from) * SAMPLE_RATE), SAMPLE_RATE);
+  // The game's sound goes through a low-pass that muffles it as the movie's
+  // frames ask (a reel's two ends); the music stays clear
+  const gameOut = muffledBus(context, muffles, from, to);
   const nodes: AudioNode[] = [];
   const sources: AudioScheduledSourceNode[] = [];
   const cancelled = () => {
@@ -366,7 +371,7 @@ async function renderWindow(
         nodes.push(panner);
       }
       upstream.connect(gain);
-      gain.connect(context.destination);
+      gain.connect(gameOut);
       nodes.push(source, gain);
       sources.push(source);
       source.start(begin - from, offset);
@@ -377,7 +382,29 @@ async function renderWindow(
   } finally {
     signal.removeEventListener("abort", cancelled);
     for (const node of nodes) node.disconnect();
+    if (gameOut !== context.destination) gameOut.disconnect();
   }
+}
+
+/**
+ * Where the game's sound goes in a window `from`..`to`: straight out, or
+ * through a low-pass whose cutoff follows `muffles`, one value a movie frame.
+ */
+function muffledBus(context: BaseAudioContext, muffles: readonly number[], from: number, to: number): AudioNode {
+  if (!muffles.some((m) => m > 0)) return context.destination;
+  const filter = context.createBiquadFilter();
+  filter.type = "lowpass";
+  filter.Q.value = 0.7;
+  const first = Math.max(0, Math.floor(from * MOVIE_FPS));
+  filter.frequency.setValueAtTime(muffleCutoffHz(muffles[first] ?? 0), 0);
+  for (let i = first + 1; i < muffles.length; i++) {
+    const at = i / MOVIE_FPS;
+    if (at > to) break;
+    if (muffles[i] !== muffles[i - 1] || muffles[i + 1] !== muffles[i])
+      filter.frequency.linearRampToValueAtTime(muffleCutoffHz(muffles[i]), at - from);
+  }
+  filter.connect(context.destination);
+  return filter;
 }
 
 function peakOf(buffer: AudioBuffer): number {
@@ -407,6 +434,7 @@ export async function mixExportAudio(
   prepare: PrepareSound,
   signal: AbortSignal,
   music?: PreparedExportMusic,
+  muffles: readonly number[] = [],
 ): Promise<{ buffer: AudioBuffer; peak: number; gain: number; voices: number }> {
   const mix = await planVoices(plan, prepare, signal, !!music);
   const clips: MusicClip[] = [];
@@ -414,7 +442,7 @@ export async function mixExportAudio(
     const window = musicPlaybackWindow(music.buffer.duration, music.startSeconds, plan.duration);
     clips.push({ buffer: music.buffer, at: 0, ...window });
   }
-  const buffer = await renderWindow(plan, mix, 0, plan.duration, signal, clips);
+  const buffer = await renderWindow(plan, mix, 0, plan.duration, signal, clips, muffles);
   const peak = peakOf(buffer);
   const gain = headroom(peak);
   scale(buffer, gain);

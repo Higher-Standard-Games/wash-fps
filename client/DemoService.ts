@@ -72,7 +72,8 @@ import { forcePlayerModels } from "./PlayerModelSelection";
 import { setCampaignTeammates } from "./PlayerModelVisualSettings";
 import type { ProjectileSyncState } from "./ProjectileSync";
 import { RagdollSystem } from "./RagdollSystem";
-import { demoEndCard, reelEndCard, reelTitle } from "./ReelCards";
+import { demoEndCard, reelTitle } from "./ReelCards";
+import { muffleCutoffHz } from "./ReelLogo";
 import type { RemotePlayerRenderer } from "./RemotePlayerRenderer";
 import { SlideDust } from "./SlideDust";
 import { PlayerWeaponStates, storeSnapshotState } from "./SnapshotStateStore";
@@ -171,6 +172,8 @@ export class DemoService {
   private readonly watchedDeath = new WatchedDeathView();
   /** Each player's body flying after their latest death, for the watched-death camera to chase. */
   private readonly corpses = new Map<string, { getPosition(): Vector3 | null }>();
+  /** How muffled the game's sound is under a reel's blurred ends. */
+  private reelMuffle = 0;
   /** The followed player's own body is shown: the camera chases it after their death. */
   private chasingCorpse = false;
   /** entityId → currentWeapon, fed to RemotePlayerRenderer for 3rd-person weapon models */
@@ -505,20 +508,23 @@ export class DemoService {
       if (this.abandonStart(start, viewer)) return;
       const player = new CinematicDemoPlayer(viewer, cameraSystem, this.reelWorld(), { titleHoldMs: REEL_TITLE_MS });
       this.activeCinematicPlayer = player;
-      player.onStateChange((state) => {
-        if (state === "ended") {
-          const summary = player.getSummary();
-          this.demoHud?.setEndCard(summary ? reelEndCard(summary) : null);
-        }
-        this.demoHud?.setReelEnded(state === "ended");
-      });
+      // A reel ends on its logo: no card, only the keys to watch it again or leave
+      this.demoHud?.setEndCard(null);
+      player.onStateChange((state) => this.demoHud?.setReelEnded(state === "ended"));
       this.demoHud?.onReplay(() => player.replay());
       await player.loadAndPlay(data, durationMinutes, options.recipe);
       if (this.abandonStart(start, viewer)) return;
-      this.demoHud?.setTitle(player.getTitle());
+      this.demoHud?.setTitle(null);
       this.demoHud?.setReel(player.getShotStarts());
       if (!options.manual) this.startPlaybackLoop();
     });
+  }
+
+  /** Muffle the game's sound under a reel's blurred ends; a change only, not every frame. */
+  private muffleReelSound(amount: number): void {
+    if (amount === this.reelMuffle) return;
+    this.reelMuffle = amount;
+    AudioManager.getInstance().setSfxMuffle(amount, muffleCutoffHz(amount));
   }
 
   /**
@@ -690,6 +696,7 @@ export class DemoService {
 
     this.activeCinematicPlayer?.dispose();
     this.activeCinematicPlayer = null;
+    this.muffleReelSound(0);
 
     this.activeDemoViewer?.pause();
     this.activeDemoViewer?.dispose();
@@ -1194,7 +1201,10 @@ export class DemoService {
         isReplay: reel.isReplay,
         speed: reel.currentSpeed,
       });
-      this.demoHud?.setTitleVisible(this.activeCinematicPlayer.isShowingTitle());
+      this.demoHud?.setTitleVisible(false);
+      const brand = this.activeCinematicPlayer.getBrand();
+      this.demoHud?.setBrand(brand);
+      this.muffleReelSound(brand?.muffle ?? 0);
       const veil = this.activeCinematicPlayer.getVeil();
       this.demoHud?.setVeil(veil.color, veil.opacity);
       this.demoHud?.setEffects(this.activeCinematicPlayer.getEffects());
