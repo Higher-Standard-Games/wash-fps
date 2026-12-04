@@ -23,7 +23,20 @@ export function assertAudioMovieRates(plan: ExportAudioPlan, frames: readonly { 
     throw new Error("Sound rates do not match the frozen movie schedule");
 }
 
-/** A prepared mix is valid only for the exact sound choices and camera path replayed in video. */
+/**
+ * How far the listener may stray between the two passes, in map units and in
+ * its facing's unit vectors. A camera chasing a dead body follows Havok, whose
+ * world is not bit-identical from one pass to the next, so the body lands a
+ * unit or so apart; sound is placed on a scale of hundreds of units
+ * (`refDistance` 125), so the mix still fits the picture.
+ */
+const LISTENER_POSITION_SLACK = 32;
+const LISTENER_FACING_SLACK = 0.05;
+
+/**
+ * A prepared mix is valid only for the exact sound choices replayed in video,
+ * and a camera path that agrees within the listener slack.
+ */
 export function assertAudioAgreement(prepared: ExportAudioPlan, rendered: ExportAudioPlan): void {
   const a = prepared.cues.map(signature).sort(),
     b = rendered.cues.map(signature).sort();
@@ -42,10 +55,9 @@ export function assertAudioAgreement(prepared: ExportAudioPlan, rendered: Export
       Math.abs(first.rate - second.rate) > 0.000001 ||
       [first.position, first.forward, first.up].some((value, index) => {
         const next = [second.position, second.forward, second.up][index];
+        const slack = index === 0 ? LISTENER_POSITION_SLACK : LISTENER_FACING_SLACK;
         return (
-          Math.abs(value.x - next.x) > 0.0001 ||
-          Math.abs(value.y - next.y) > 0.0001 ||
-          Math.abs(value.z - next.z) > 0.0001
+          Math.abs(value.x - next.x) > slack || Math.abs(value.y - next.y) > slack || Math.abs(value.z - next.z) > slack
         );
       })
     )

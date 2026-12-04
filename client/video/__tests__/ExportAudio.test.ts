@@ -39,6 +39,21 @@ describe("offline game sound timeline", () => {
     replay.cues[0].path = "shot-2";
     expect(() => assertAudioAgreement(plan, replay)).toThrow("sound timeline changed");
   });
+  it("lets the listener stray a unit or so between passes, as a chased body does, but not off the shot", () => {
+    const capture = new ExportAudioCapture(async () => {});
+    capture.begin();
+    capture.sampleListener({ position: new Vector3(100, 50, 0), forward: new Vector3(0, 0, -1), up: Vector3.Up() });
+    const plan = capture.snapshot(1);
+    const near = structuredClone(plan);
+    near.listeners[0].position.x += 1.5;
+    expect(() => assertAudioAgreement(plan, near)).not.toThrow();
+    const far = structuredClone(plan);
+    far.listeners[0].position.x += 200;
+    expect(() => assertAudioAgreement(plan, far)).toThrow("traversal diverged");
+    const turned = structuredClone(plan);
+    turned.listeners[0].forward = { x: 1, y: 0, z: 0 };
+    expect(() => assertAudioAgreement(plan, turned)).toThrow("traversal diverged");
+  });
   it("copies accessor-based engine vectors into transferable audio data", async () => {
     const sink = new ExportAudioCapture(async () => {});
     sink.begin();
