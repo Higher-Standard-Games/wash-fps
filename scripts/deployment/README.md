@@ -173,6 +173,16 @@ writes its `release.json`, the surface waits for that region.
 regions on disk; `tests/activation.test.sh` checks each region's
 `release.json`.
 
+## shag.dev
+
+`deploy-eu.sh` has a `shagdev` surface: the shag.dev site
+(`Higher-Standard-Games/shag.dev`, deploy key alias `github-shagdev`) is built
+into `releases/shagdev` and served at `shag.dev/`. Both manuals, the engine
+manual and SHAGGER's, are built with `--base /manual/`. This change needs
+`/srv/washoi/deploy.sh` reinstalled once, at the shag.dev cutover, together
+with the new Caddy blocks; the steps are in `deploy/README.md` of
+`Higher-Standard-Games/shag.dev`.
+
 ## Selecting a release
 
 1. Publish and validate the matching engine/game commits first. Keep the prior
