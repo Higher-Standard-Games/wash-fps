@@ -10,12 +10,14 @@
 #
 # Usage:
 #   deploy.sh [--force] [SURFACE...]
-# Surfaces: site engine-docs fps-docs shagger-docs game studio client itch  (default: all)
+# Surfaces: site engine-docs fps-docs shagger-docs game studio shagdev client itch  (default: all)
 #
 #   studio      higherstandardgames/dist -> releases/studio (higherstandardgames.com)
 #   site        washoi-net/dist            -> releases/site     (washoi.net)
-#   engine-docs shag dist-docs + docs/api  -> releases/docs     (shag.dev)
+#   engine-docs shag dist-docs + docs/api  -> releases/docs     (shag.dev/manual/)
+#   shagdev     shag.dev/dist              -> releases/shagdev  (shag.dev)
 #   fps-docs    fps/dist-docs              -> releases/manual   (manual.washoi.net)
+#   Both manuals (engine-docs, shagger-docs) are built with --base /manual/.
 #   game        shag/dist (VITE_LOBBY_URL) -> releases/game     (eu.washoi.net)
 #   client      newest published wash-fps-rust release -> releases/site/client
 #               (washoi.net/client/), read with env/client-release.token
@@ -74,7 +76,7 @@ TARGETS=()
 for a in "$@"; do
   case "$a" in
     --force) FORCE=1 ;;
-    site|engine-docs|fps-docs|shagger-docs|game|studio|client|itch|all) TARGETS+=("$a") ;;
+    site|engine-docs|fps-docs|shagger-docs|game|studio|shagdev|client|itch|all) TARGETS+=("$a") ;;
     *) die "unknown argument: $a" ;;
   esac
 done
@@ -178,12 +180,13 @@ prepare_shag() {
   ensure_deps "$d" no-scripts
 }
 
+# The engine manual, served at shag.dev/manual/ (built with --base /manual/).
 deploy_engine_docs() {
   prepare_shag
   local d="$REPOS/shag" cur; cur="$(washoi_pair_id)"
   changed engine-docs "$cur" || { log "engine-docs unchanged"; return; }
   log "build engine docs (api + manual)"
-  ( cd "$d" && npm run docs:api && npm run docs:build )
+  ( cd "$d" && npm run docs:api && npm run docs:build -- --base /manual/ )
   publish "$d/dist-docs/" "$RELEASES/docs/"
   # The manual is its own root; typedoc output is a subpath of it.
   publish "$d/docs/api/" "$RELEASES/docs/api/"
@@ -191,7 +194,8 @@ deploy_engine_docs() {
 }
 
 # The SHAGGER manual (Higher-Standard-Games/shagger, docs/manual, VitePress),
-# served at shagger.shag.dev. Built from shagger main.
+# served at shagger.shag.dev/manual/ (built with --base /manual/). Built from
+# shagger main.
 deploy_shagger_docs() {
   local d="$REPOS/shagger"
   prepare "$d"
@@ -199,7 +203,7 @@ deploy_shagger_docs() {
   changed shagger-docs "$cur" || { log "shagger-docs unchanged"; return; }
   ensure_deps "$d" no-scripts
   log "build SHAGGER manual"
-  ( cd "$d" && npm run docs:build )
+  ( cd "$d" && npm run docs:build -- --base /manual/ )
   publish "$d/dist-docs/" "$RELEASES/shagger/"
   mark shagger-docs "$cur"; DEPLOYED=1
 }
@@ -240,6 +244,21 @@ deploy_studio() {
   [[ -s "$d/dist/index.html" ]] || die "studio build is missing index.html"
   publish "$d/dist/" "$RELEASES/studio/"
   mark studio "$cur"; DEPLOYED=1
+}
+
+# The shag.dev site (Higher-Standard-Games/shag.dev, private; deploy key alias
+# github-shagdev): prerendered static pages, served at shag.dev/.
+deploy_shagdev() {
+  local d="$REPOS/shagdev"
+  prepare "$d"
+  local cur; cur="$(git -C "$d" rev-parse HEAD)"
+  changed shagdev "$cur" || { log "shagdev unchanged"; return; }
+  ensure_deps "$d" no-scripts
+  log "build shag.dev"
+  ( cd "$d" && npm run build && npm test )
+  [[ -s "$d/dist/index.html" ]] || die "shag.dev build is missing index.html"
+  publish "$d/dist/" "$RELEASES/shagdev/"
+  mark shagdev "$cur"; DEPLOYED=1
 }
 
 # The native game: GitHub's newest published (not draft) release.
@@ -299,6 +318,7 @@ want fps-docs    && deploy_fps_docs
 want shagger-docs && deploy_shagger_docs
 want game        && deploy_game
 want studio      && deploy_studio
+want shagdev     && deploy_shagdev
 want itch        && deploy_itch
 
 if [[ $DEPLOYED -eq 1 ]]; then
